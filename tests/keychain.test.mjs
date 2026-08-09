@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { PassThrough, Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
@@ -7,11 +8,16 @@ import {
   BridgeDiagnosticError,
   KEYCHAIN_WRITE_SCRIPT,
   assertKeychainWritable,
+  assertSupportedNodeVersion,
   detectProviderCapability,
   diagnosticFromError,
   encodeCredentialForKeychain,
   isConnectionFailure,
   loadCredential,
+  loadRecoverableCredential,
+  persistConnectionCredential,
+  readPairingCode,
+  recoverCredentialOrRequireRevocation,
   saveCredential,
 } from "../surfaces-bridge.mjs";
 
@@ -61,7 +67,7 @@ test("Keychain write keeps long-lived credentials out of argv and env", () => {
 
   const [service, securityPath, countText, ...entryLines] =
     invocation.options.input.split("\n");
-  assert.equal(service, "com.slangworks.surfaces.bridge");
+  assert.equal(service, "ai.spinworks.surfaces.bridge");
   assert.equal(securityPath, "/usr/bin/security");
   const count = Number(countText);
   assert.ok(count > 2);
@@ -106,7 +112,7 @@ test("Keychain preflight uses the exact prompt-backed path before cleanup", () =
     invocations[0].options.input.split("\n");
   assert.equal(count, "1");
   assert.match(account, /^probe_[0-9a-f-]{36}$/u);
-  assert.equal(service, "com.slangworks.surfaces.bridge");
+  assert.equal(service, "ai.spinworks.surfaces.bridge");
   assert.equal(securityPath, "/usr/bin/security");
   assert.equal(secret, "surfaces-keychain-write-probe");
   assert.equal(trailing, "");
@@ -117,7 +123,7 @@ test("Keychain preflight uses the exact prompt-backed path before cleanup", () =
     "-a",
     account,
     "-s",
-    "com.slangworks.surfaces.bridge",
+    "ai.spinworks.surfaces.bridge",
   ]);
   assert.deepEqual(invocations[1].options, { stdio: "ignore" });
 });
@@ -164,6 +170,129 @@ test("direct CLI failures initialize the diagnostic class before execution", () 
   assert.equal(result.status, 1);
   assert.doesNotMatch(result.stderr, /ReferenceError|before initialization/u);
   assert.match(result.stderr, /"ok":false/u);
+});
+
+test("pairing codes use stdin or a hidden prompt, never argv", async () => {
+  const code = "SURF-TEST-TEST";
+  assert.equal(
+    await readPairingCode(
+      { "code-stdin": true },
+      { input: Readable.from([`${code}\n`]) },
+    ),
+    code,
+  );
+  const ttyInput = new PassThrough();
+  ttyInput.isTTY = true;
+  ttyInput.setRawMode = () => ttyInput;
+  let displayed = "";
+  const hiddenRead = readPairingCode(
+    {},
+    {
+      input: ttyInput,
+      output: {
+        write(value) {
+          displayed += String(value);
+          return true;
+        },
+      },
+    },
+  );
+  setImmediate(() => ttyInput.end(`${code}\r`));
+  assert.equal(await hiddenRead, code);
+  assert.equal(displayed, "Surfaces pairing code: \n");
+  assert.doesNotMatch(displayed, new RegExp(code, "u"));
+  await assert.rejects(
+    readPairingCode({ code }),
+    /not accepted in command arguments/u,
+  );
+
+  const result = spawnSync(
+    process.execPath,
+    [
+      fileURLToPath(new URL("../surfaces-bridge.mjs", import.meta.url)),
+      "connect",
+      "--origin",
+      "https://surfaces.spinworks.ai",
+      "--provider",
+      "codex",
+      "--code",
+      code,
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(result.status, 1);
+  assert.doesNotMatch(`${result.stdout}\n${result.stderr}`, new RegExp(code, "u"));
+  assert.match(result.stderr, /not accepted in command arguments/u);
+
+  const equalsForm = spawnSync(
+    process.execPath,
+    [
+      fileURLToPath(new URL("../surfaces-bridge.mjs", import.meta.url)),
+      "connect",
+      "--origin",
+      "https://surfaces.spinworks.ai",
+      "--provider",
+      "codex",
+      `--code=${code}`,
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(equalsForm.status, 1);
+  assert.doesNotMatch(
+    `${equalsForm.stdout}\n${equalsForm.stderr}`,
+    new RegExp(code, "u"),
+  );
+  assert.match(equalsForm.stderr, /not accepted in command arguments/u);
+
+  const positional = spawnSync(
+    process.execPath,
+    [
+      fileURLToPath(new URL("../surfaces-bridge.mjs", import.meta.url)),
+      "connect",
+      code,
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(positional.status, 1);
+  assert.doesNotMatch(
+    `${positional.stdout}\n${positional.stderr}`,
+    new RegExp(code, "u"),
+  );
+  assert.match(positional.stderr, /Unexpected positional argument/u);
+});
+
+test("pairing code stdin is bounded to one exact line", async () => {
+  const liveInput = new PassThrough();
+  const liveRead = readPairingCode(
+    { "code-stdin": true },
+    { input: liveInput },
+  );
+  liveInput.write("SURF-TEST-TEST\n");
+  assert.equal(
+    await Promise.race([
+      liveRead,
+      new Promise((_, reject) =>
+        setTimeout(() => reject(new Error("stdin read waited for EOF")), 250),
+      ),
+    ]),
+    "SURF-TEST-TEST",
+  );
+  liveInput.destroy();
+
+  await assert.rejects(
+    readPairingCode(
+      { "code-stdin": true },
+      { input: Readable.from(["SURF-TEST-TEST\nSECOND\n"]) },
+    ),
+    /exactly one line/u,
+  );
+  await assert.rejects(
+    readPairingCode(
+      { "code-stdin": true },
+      { input: Readable.from(["x".repeat(65)]) },
+    ),
+    /input is invalid/u,
+  );
 });
 
 test("credential rotation removes the previous revision after commit", () => {
@@ -392,6 +521,33 @@ test("provider capability detection refuses unsupported providers and versions",
   );
 });
 
+test("runtime enforcement rejects Node versions below 22.14.0", () => {
+  assert.doesNotThrow(() => assertSupportedNodeVersion("22.14.0"));
+  assert.doesNotThrow(() => assertSupportedNodeVersion("23.0.0"));
+  assert.throws(
+    () => assertSupportedNodeVersion("22.13.9"),
+    /22\.14\.0 or newer/u,
+  );
+  assert.throws(
+    () => assertSupportedNodeVersion("22.14.0-rc.1"),
+    /stable Node\.js release/u,
+  );
+  let invoked = false;
+  assert.throws(
+    () =>
+      detectProviderCapability(
+        "codex",
+        () => {
+          invoked = true;
+          return "unused";
+        },
+        { platform: "darwin", nodeVersion: "22.13.9" },
+      ),
+    /22\.14\.0 or newer/u,
+  );
+  assert.equal(invoked, false);
+});
+
 test("connection failures expose a stable repairable stage", () => {
   assert.deepEqual(
     diagnosticFromError(
@@ -437,6 +593,193 @@ test("partial success diagnostics return the stored connection recovery command"
       recoveryCommand,
     },
   );
+});
+
+test("first credential save failure identifies a safe recovery or revocation command", async () => {
+  const connectionId = "conn_credential-uncertain";
+  const sentinels = [
+    "access-token-sentinel",
+    "private-key-sentinel",
+    "SURF-CODE-TEST",
+  ];
+  let metadataCalled = false;
+  await assert.rejects(
+    persistConnectionCredential(
+      {
+        connectionId,
+        credential: { connectionId },
+        metadata: { connectionId },
+      },
+      {
+        saveCredential() {
+          throw new Error(sentinels.join(":"));
+        },
+        saveMetadata() {
+          metadataCalled = true;
+        },
+      },
+    ),
+    (error) => {
+      const diagnostic = diagnosticFromError(error);
+      assert.equal(diagnostic.connectionId, connectionId);
+      assert.match(
+        diagnostic.recoveryCommand,
+        /recover-or-revoke --connection conn_credential-uncertain$/u,
+      );
+      assert.match(diagnostic.message, /could not confirm whether/u);
+      for (const sentinel of sentinels) {
+        assert.doesNotMatch(
+          JSON.stringify(diagnostic),
+          new RegExp(sentinel, "u"),
+        );
+      }
+      return true;
+    },
+  );
+  assert.equal(metadataCalled, false);
+});
+
+test("metadata write failure is distinct and rebuilds from the complete credential", async () => {
+  const connectionId = "conn_metadata-recovery";
+  let credentialSaved = false;
+  await assert.rejects(
+    persistConnectionCredential(
+      {
+        connectionId,
+        credential: { connectionId },
+        metadata: { connectionId },
+      },
+      {
+        saveCredential() {
+          credentialSaved = true;
+        },
+        saveMetadata() {
+          throw new Error("private-key-sentinel");
+        },
+      },
+    ),
+    (error) => {
+      const diagnostic = diagnosticFromError(error);
+      assert.equal(diagnostic.connectionId, connectionId);
+      assert.match(diagnostic.message, /safe in Keychain/u);
+      assert.match(
+        diagnostic.recoveryCommand,
+        /recover-or-revoke --connection conn_metadata-recovery$/u,
+      );
+      assert.doesNotMatch(JSON.stringify(diagnostic), /private-key-sentinel/u);
+      return true;
+    },
+  );
+  assert.equal(credentialSaved, true);
+
+  let rebuilt;
+  const recovery = recoverCredentialOrRequireRevocation(connectionId, {
+    loadCredential() {
+      return {
+        accessToken: "recovery-access-token",
+        connectionId,
+        origin: "https://surfaces.spinworks.ai",
+        privateKeyPem: "recovery-private-key",
+        refreshToken: "recovery-refresh-token",
+        tokenExpiresAt: 10,
+        refreshTokenExpiresAt: 20,
+        metadata: {
+          connectionId,
+          origin: "https://surfaces.spinworks.ai",
+        },
+      };
+    },
+    saveMetadata(value) {
+      rebuilt = value;
+    },
+  });
+  assert.equal(recovery.recovered, true);
+  assert.equal(rebuilt.connectionId, connectionId);
+  assert.equal(rebuilt.tokenExpiresAt, 10);
+});
+
+test("uncertain credential recovery fails safe to human revocation", () => {
+  const result = recoverCredentialOrRequireRevocation(
+    "conn_must-revoke",
+    {
+      loadCredential() {
+        throw new Error(
+          "access-token-sentinel:private-key-sentinel:SURF-CODE-TEST",
+        );
+      },
+    },
+  );
+  assert.deepEqual(result, {
+    recovered: false,
+    connectionId: "conn_must-revoke",
+    actionRequired: "revoke_connection",
+    instruction:
+      "Ask a workspace owner to open https://surfaces.spinworks.ai, revoke this connection ID, and only then create a fresh pairing.",
+  });
+  assert.doesNotMatch(
+    JSON.stringify(result),
+    /access-token-sentinel|private-key-sentinel|SURF-CODE-TEST/u,
+  );
+});
+
+test("recovery rejects incomplete and legacy credentials before metadata rebuild", () => {
+  const connectionId = "conn_legacy-must-revoke";
+  const keychain = createKeychainHarness();
+  keychain.entries.set(
+    connectionId,
+    Buffer.from(
+      JSON.stringify({
+        ...credential,
+        connectionId,
+        metadata: {
+          connectionId,
+          origin: credential.origin,
+        },
+        tokenExpiresAt: 10,
+        refreshTokenExpiresAt: 20,
+      }),
+    ).toString("base64"),
+  );
+  assert.throws(
+    () =>
+      loadRecoverableCredential(connectionId, keychain.run, () => undefined),
+    /legacy storage format/u,
+  );
+  assert.deepEqual(
+    recoverCredentialOrRequireRevocation(connectionId, {
+      run: keychain.run,
+      platformCheck() {},
+    }),
+    {
+      recovered: false,
+      connectionId,
+      actionRequired: "revoke_connection",
+      instruction:
+        "Ask a workspace owner to open https://surfaces.spinworks.ai, revoke this connection ID, and only then create a fresh pairing.",
+    },
+  );
+
+  let metadataCalled = false;
+  const incomplete = recoverCredentialOrRequireRevocation(
+    "conn_incomplete-must-revoke",
+    {
+      loadCredential() {
+        return {
+          connectionId: "conn_incomplete-must-revoke",
+          origin: credential.origin,
+          metadata: {
+            connectionId: "conn_incomplete-must-revoke",
+            origin: credential.origin,
+          },
+        };
+      },
+      saveMetadata() {
+        metadataCalled = true;
+      },
+    },
+  );
+  assert.equal(incomplete.actionRequired, "revoke_connection");
+  assert.equal(metadataCalled, false);
 });
 
 test("connection analytics allows only fixed stage and code pairs", () => {

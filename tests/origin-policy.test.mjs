@@ -8,20 +8,24 @@ test("accepts only the exact production Surface origins", () => {
     resolveSurfaceOrigin("https://surfaces.spinworks.ai/"),
     "https://surfaces.spinworks.ai",
   );
-  assert.equal(
-    resolveSurfaceOrigin("https://surfaces.slangworks.com"),
-    "https://surfaces.slangworks.com",
-  );
-  assert.equal(
-    resolveSurfaceOrigin(
-      "https://surfaces-agent-api-1091410357131.us-east1.run.app",
-    ),
-    "https://surfaces-agent-api-1091410357131.us-east1.run.app",
-  );
   assert.throws(
     () => resolveSurfaceOrigin("https://surfaces.spinworks.ai.attacker.test"),
     /untrusted Surface origin/u,
   );
+});
+
+test("rejects legacy, preview, direct, and undeployed origins", () => {
+  for (const origin of [
+    "https://surfaces.slangworks.com",
+    "https://surfaces-slangworks.chipionero.chatgpt.site",
+    "https://surfaces-agent-api-1091410357131.us-east1.run.app",
+    "https://agents.surfaces.spinworks.ai",
+  ]) {
+    assert.throws(
+      () => resolveSurfaceOrigin(origin),
+      /untrusted Surface origin/u,
+    );
+  }
 });
 
 test("rejects plaintext, credentials, ports, paths, queries, and fragments", () => {

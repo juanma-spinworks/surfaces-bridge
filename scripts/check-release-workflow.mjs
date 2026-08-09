@@ -13,6 +13,30 @@ const documentation = readFileSync(
   new URL("../docs/npm-bootstrap.md", import.meta.url),
   "utf8",
 );
+const publishedVerifier = readFileSync(
+  new URL("./verify-published-release.mjs", import.meta.url),
+  "utf8",
+);
+const provenanceVerifier = readFileSync(
+  new URL("./provenance-verifier.mjs", import.meta.url),
+  "utf8",
+);
+const publicationCandidateVerifier = readFileSync(
+  new URL("./verify-publication-candidate.mjs", import.meta.url),
+  "utf8",
+);
+const registrySignatureCheck = readFileSync(
+  new URL("./check-registry-signatures.mjs", import.meta.url),
+  "utf8",
+);
+const tagRulesetCheck = readFileSync(
+  new URL("./check-tag-ruleset.mjs", import.meta.url),
+  "utf8",
+);
+const tagRulesetPolicy = readFileSync(
+  new URL("./tag-ruleset-policy.mjs", import.meta.url),
+  "utf8",
+);
 
 for (const expected of [
   "workflow_dispatch:",
@@ -21,12 +45,21 @@ for (const expected of [
   "name: npm-production",
   "id-token: write",
   "node-version: 22.14.0",
-  "npm install --global npm@11.15.0",
+  "npm install --global npm@11.15.0 --registry=https://registry.npmjs.org",
   "npm pack --dry-run --json",
   "npm publish --access public --provenance",
   "npm stage publish --access public",
+  "verify-published",
+  "Verify approved trusted publication",
   "NODE_AUTH_TOKEN: ${{ secrets.NPM_BOOTSTRAP_TOKEN }}",
   "verify-published-release.mjs",
+  "npm run test:registry-signatures",
+  "verify-publication-candidate.mjs",
+  "actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53",
+  "publication-evidence/release-manifest.json",
+  "publication_run_id",
+  "publication_run_attempt",
+  "tag_ruleset_attestation",
   "release-source-manifest.json",
 ]) {
   assert.match(workflow, new RegExp(expected.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "u"));
@@ -48,9 +81,98 @@ assert.equal(
   1,
   "the bootstrap token may be referenced only by the first-publish step",
 );
+assert.equal(
+  workflow.match(/TAG_RULESET_ATTESTATION: \$\{\{ inputs\.tag_ruleset_attestation \}\}/gu)
+    ?.length,
+  3,
+  "prepare, bootstrap, and trusted-stage preflights must bind the admin readback attestation",
+);
+assert.equal(
+  workflow.match(
+    /npm install --global npm@11\.15\.0 --registry=https:\/\/registry\.npmjs\.org/gu,
+  )?.length,
+  4,
+  "every npm CLI acquisition must be pinned to the official registry",
+);
 assert.match(
   workflow,
   /keychain-macos:\s*name: Prove macOS credential custody[\s\S]*runs-on: macos-14/u,
+);
+assert.doesNotMatch(
+  publishedVerifier,
+  /npm", \["init"/u,
+  "published verification must not invoke a configurable npm initializer",
+);
+assert.match(
+  publishedVerifier,
+  /writeFileSync\([\s\S]*surfaces-release-audit[\s\S]*private: true[\s\S]*npmArgs\.install/u,
+  "published verification must create a minimal private consumer directly",
+);
+assert.equal(
+  workflow.match(/npm run test:registry-signatures/gu)?.length,
+  3,
+  "every Linux candidate and publication gate must exercise npm 11.15 against the real registry",
+);
+assert.match(
+  registrySignatureCheck,
+  /NPM_VERSION = "11\.15\.0"[\s\S]*@npmcli\/redact[\s\S]*npmArgs\.install[\s\S]*npmArgs\.audit/u,
+  "the release boundary must physically install and audit a pinned signed provenance fixture",
+);
+assert.doesNotMatch(
+  provenanceVerifier,
+  /--package-lock-only/u,
+  "signature verification must not use a lockfile-only install",
+);
+assert.match(
+  provenanceVerifier,
+  /"--ignore-scripts",\s*"--save-exact",\s*"--no-audit"/u,
+  "the audited target must be physically installed without lifecycle scripts",
+);
+assert.match(
+  publishedVerifier,
+  /npmArgs\.audit[\s\S]*verifyNpmProvenance/u,
+  "registry trust must use npm cryptographic verification before structural provenance verification",
+);
+for (const command of ["view", "install", "audit"]) {
+  assert.match(
+    publishedVerifier,
+    new RegExp(`npmArgs\\.${command}`, "u"),
+    `published verifier must use the pinned ${command} command boundary`,
+  );
+}
+assert.match(
+  publishedVerifier,
+  /execFileSync\("npm", npmArgs\.view, \{\s*cwd: viewDirectory/u,
+  "npm view must run outside the source checkout as well as pinning npmjs.org",
+);
+assert.match(
+  publishedVerifier,
+  /npmArgs\.install[\s\S]*"node_modules"[\s\S]*installedManifest\.name, manifest\.package\.name[\s\S]*installedManifest\.version, manifest\.package\.version[\s\S]*npmArgs\.audit/u,
+  "published verification must audit the physically installed exact target",
+);
+assert.doesNotMatch(
+  publishedVerifier,
+  /verified (?:registry signatures?|attestations?)/u,
+  "release verification must not trust aggregate npm audit prose",
+);
+for (const identity of [
+  "https://github.com/juanma-spinworks/surfaces-bridge",
+  ".github/workflows/release.yml",
+  "https://slsa.dev/provenance/v1",
+  "gitCommit: manifest.source.commit",
+  "npm audit signatures --json --include-attestations",
+  "verifiedEntry.attestationBundles",
+  "--registry=${REGISTRY_ORIGIN}",
+]) {
+  assert.ok(
+    provenanceVerifier.includes(identity),
+    `provenance verifier must bind ${identity}`,
+  );
+}
+assert.doesNotMatch(
+  publishedVerifier,
+  /fetchAttestation|attestationDocument/u,
+  "structural provenance must come from npm's exact cryptographically verified audit bundle",
 );
 assert.match(workflow, /run: npm run test:keychain-macos/u);
 assert.match(
@@ -61,6 +183,76 @@ assert.match(
 assert.match(preflight, /refs\/heads\/main/u);
 assert.match(preflight, /refs\/tags\/v\$\{version\}\^\{commit\}/u);
 assert.match(preflight, /origin\/main/u);
+assert.match(
+  preflight,
+  /\["bootstrap", "trusted-stage", "verify-published"\]/u,
+  "preflight must recognize the executable post-approval verification mode",
+);
+assert.match(
+  workflow,
+  /verify-trusted:[\s\S]*inputs\.mode == 'verify-published'[\s\S]*verify-published-release\.mjs[\s\S]*release-receipt\.json/u,
+  "trusted staging must have an executable post-approval registry verification path",
+);
+const stageTrusted = workflow.match(
+  /\n  stage-trusted:[\s\S]*?(?=\n  verify-trusted:)/u,
+)?.[0];
+const verifyTrusted = workflow.match(/\n  verify-trusted:[\s\S]*$/u)?.[0];
+assert.ok(stageTrusted, "stage-trusted job is missing");
+assert.ok(verifyTrusted, "verify-trusted job is missing");
+assert.doesNotMatch(
+  stageTrusted,
+  /actions: read/u,
+  "trusted staging does not need cross-run artifact-read authority",
+);
+assert.match(
+  verifyTrusted,
+  /permissions:\s*actions: read\s*contents: read/u,
+  "publication verification needs read-only access to the exact prior-run artifact",
+);
+assert.match(
+  verifyTrusted,
+  /run-id: \$\{\{ inputs\.publication_run_id \}\}[\s\S]*verify-publication-candidate\.mjs[\s\S]*publication-evidence\/release-manifest\.json/u,
+  "verification must download and validate the exact trusted-stage manifest",
+);
+for (const runInput of ["PUBLICATION_RUN_ID", "PUBLICATION_RUN_ATTEMPT"]) {
+  assert.ok(
+    preflight.includes(runInput),
+    `release preflight must require ${runInput} only for verification`,
+  );
+  assert.ok(
+    publicationCandidateVerifier.includes(runInput),
+    `publication candidate verifier must consume ${runInput}`,
+  );
+}
+assert.ok(
+  preflight.includes("TAG_RULESET_ATTESTATION"),
+  "release preflight must require the exact privileged tag-ruleset attestation",
+);
+for (const identity of [
+  "TAG_RULESET_ID = 20600302",
+  "Immutable release tags",
+  "refs/tags/v*",
+  "bypass_actors",
+  "current_user_can_bypass",
+  "deletion",
+  "update",
+]) {
+  assert.ok(
+    tagRulesetPolicy.includes(identity),
+    `tag ruleset policy must bind ${identity}`,
+  );
+}
+assert.match(
+  tagRulesetCheck,
+  /api", "--hostname", "github\.com", "user"[\s\S]*juanma-spinworks[\s\S]*rulesets\/\$\{TAG_RULESET_ID\}[\s\S]*verifyImmutableReleaseTagRuleset/u,
+  "ruleset readback must require the exact authenticated SpinWorks admin and ruleset",
+);
+assert.ok(
+  documentation.includes(
+    "ruleset 20600302 read back by juanma-spinworks: active refs/tags/v* no-bypass update+deletion",
+  ),
+  "release documentation must give the exact preflight attestation phrase",
+);
 
 for (const phrase of [
   "Bypass 2FA",
@@ -73,6 +265,16 @@ for (const phrase of [
   "trusted-stage",
   "stage-only",
   "Require two-factor authentication and disallow tokens",
+  "0.2.0",
+  "verify-published",
+  "publication_run_id",
+  "publication_run_attempt",
+  "tag_ruleset_attestation",
+  "check-tag-ruleset.mjs",
+  "bypass actors",
+  "granular access token",
+  "SLSA",
+  "exact public release commit",
 ]) {
   assert.ok(
     documentation.includes(phrase),

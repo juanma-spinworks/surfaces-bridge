@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import { platform, tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 
 import { KEYCHAIN_WRITE_SCRIPT } from "../surfaces-bridge.mjs";
@@ -20,8 +21,62 @@ if (platform() !== "darwin") {
 }
 
 const account = "conn_test-1";
-const service = "com.slangworks.surfaces.bridge";
+const service = "ai.spinworks.surfaces.bridge";
 const secret = "prompt-channel-sentinel";
+
+test("actual hidden pairing prompt keeps the code out of PTY output and child process state", () => {
+  const pairingCode = "SURF-HIDE-TEST";
+  const bridgePath = fileURLToPath(
+    new URL("../surfaces-bridge.mjs", import.meta.url),
+  );
+  const script = String.raw`
+set timeout 10
+log_user 1
+set node_script {const module = await import(process.env.BRIDGE_TEST_URL); await module.readPairingCode({}); process.stdout.write("accepted\n");}
+spawn -noecho $env(BRIDGE_TEST_NODE) --input-type=module -e $node_script
+expect {
+  "Surfaces pairing code: " {
+    set process_view [exec /bin/ps eww -p [exp_pid] -o command=]
+    if {[string first "SURF-HIDE-TEST" $process_view] >= 0} { exit 71 }
+    send -- "SURF-HIDE-TEST\r"
+  }
+  timeout { exit 72 }
+  eof { exit 73 }
+}
+expect {
+  -re {accepted\r?\n} {}
+  timeout { exit 74 }
+  eof { exit 75 }
+}
+expect eof
+set result [wait]
+exit [lindex $result 3]
+`;
+  const result = spawnSync("/usr/bin/expect", ["-c", script], {
+    encoding: "utf8",
+    env: {
+      BRIDGE_TEST_NODE: process.execPath,
+      BRIDGE_TEST_URL: pathToFileURL(bridgePath).href,
+      HOME: process.env.HOME,
+      PATH: "/usr/bin:/bin",
+    },
+    timeout: 15_000,
+  });
+
+  assert.equal(result.error, undefined);
+  assert.equal(result.signal, null);
+  assert.equal(
+    result.status,
+    0,
+    `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`,
+  );
+  assert.match(result.stdout, /Surfaces pairing code: /u);
+  assert.match(result.stdout, /accepted/u);
+  assert.doesNotMatch(
+    `${result.stdout}\n${result.stderr}`,
+    new RegExp(pairingCode, "u"),
+  );
+});
 
 function writeHelper(directory, name, body) {
   const helper = join(directory, name);

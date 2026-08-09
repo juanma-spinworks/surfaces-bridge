@@ -9,27 +9,39 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import {
+  npmRegistryVerificationArgs,
+  verifyNpmProvenance,
+} from "./provenance-verifier.mjs";
+
 const [manifestPath, receiptPath] = process.argv.slice(2);
 assert.ok(manifestPath && receiptPath, "manifest and receipt paths are required");
 
 const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
 const packageSpec = `${manifest.package.name}@${manifest.package.version}`;
+const npmArgs = npmRegistryVerificationArgs(packageSpec);
+const viewDirectory = mkdtempSync(join(tmpdir(), "surfaces-bridge-view-"));
 let registryDist;
 let lastError;
 
-for (let attempt = 1; attempt <= 10; attempt += 1) {
-  try {
-    registryDist = JSON.parse(
-      execFileSync("npm", ["view", packageSpec, "dist", "--json"], {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
-      }),
-    );
-    break;
-  } catch (error) {
-    lastError = error;
-    await new Promise((resolve) => setTimeout(resolve, 3_000));
+try {
+  for (let attempt = 1; attempt <= 10; attempt += 1) {
+    try {
+      registryDist = JSON.parse(
+        execFileSync("npm", npmArgs.view, {
+          cwd: viewDirectory,
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "pipe"],
+        }),
+      );
+      break;
+    } catch (error) {
+      lastError = error;
+      await new Promise((resolve) => setTimeout(resolve, 3_000));
+    }
   }
+} finally {
+  rmSync(viewDirectory, { recursive: true, force: true });
 }
 
 if (!registryDist) {
@@ -48,47 +60,50 @@ assert.equal(
 );
 
 const consumerDirectory = mkdtempSync(join(tmpdir(), "surfaces-bridge-audit-"));
-let signatureAudit;
+let cryptographicAudit;
 try {
-  execFileSync("npm", ["init", "--yes"], {
-    cwd: consumerDirectory,
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+  writeFileSync(
+    join(consumerDirectory, "package.json"),
+    `${JSON.stringify({ name: "surfaces-release-audit", private: true })}\n`,
+  );
   execFileSync(
     "npm",
-    [
-      "install",
-      "--package-lock-only",
-      "--ignore-scripts",
-      "--registry=https://registry.npmjs.org",
-      packageSpec,
-    ],
+    npmArgs.install,
     {
       cwd: consumerDirectory,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
     },
   );
-  signatureAudit = execFileSync("npm", ["audit", "signatures"], {
-    cwd: consumerDirectory,
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-  }).trim();
+  const installedManifest = JSON.parse(
+    readFileSync(
+      join(
+        consumerDirectory,
+        "node_modules",
+        ...manifest.package.name.split("/"),
+        "package.json",
+      ),
+      "utf8",
+    ),
+  );
+  assert.equal(installedManifest.name, manifest.package.name);
+  assert.equal(installedManifest.version, manifest.package.version);
+  cryptographicAudit = JSON.parse(
+    execFileSync("npm", npmArgs.audit, {
+      cwd: consumerDirectory,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    }),
+  );
 } finally {
   rmSync(consumerDirectory, { recursive: true, force: true });
 }
 
-assert.match(
-  signatureAudit,
-  /verified registry signatures?/u,
-  "npm did not report a verified registry signature",
-);
-assert.match(
-  signatureAudit,
-  /verified attestations?/u,
-  "npm did not report a verified provenance attestation",
-);
+const provenance = verifyNpmProvenance({
+  manifest,
+  registryDist,
+  cryptographicAudit,
+});
 
 const receipt = {
   ...manifest,
@@ -96,9 +111,11 @@ const receipt = {
     integrity: registryDist.integrity,
     shasum: registryDist.shasum,
     signaturesAndProvenanceVerified: true,
-    verificationCommand: "npm audit signatures",
-    verificationOutput: signatureAudit,
+    verificationCommand:
+      "npm audit signatures --json --include-attestations",
+    cryptographicAudit,
+    provenance,
   },
 };
 writeFileSync(receiptPath, `${JSON.stringify(receipt, null, 2)}\n`);
-process.stdout.write(`${packageSpec} registry trust verified\n`);
+process.stdout.write(`${packageSpec} registry trust and source identity verified\n`);

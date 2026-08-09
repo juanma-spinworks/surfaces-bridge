@@ -14,10 +14,15 @@ variables.
 ## Status
 
 The source repository is public and licensed under Apache-2.0. Version `0.2.0`
-is the instant-connection candidate and is not official until its exact source
-is staged through the trusted publisher, approved with maintainer 2FA, and
-independently verified. Until then, use only the immutable package source shown
-by Surfaces.
+is the instant-connection candidate. Because npm cannot stage a brand-new
+package or configure its trusted publisher before that package exists, `0.2.0`
+becomes official only after the guarded one-use direct bootstrap publishes the
+exact protected tag and verifies its registry integrity, signature, provenance
+repository, workflow, and commit. The bootstrap credential is then revoked and
+the stage-only trusted publisher is configured. Future releases are staged
+without an npm token, inspected and approved by a maintainer with 2FA, and then
+independently verified before Surfaces allowlists them. Until the applicable
+verification finishes, use only the immutable package source shown by Surfaces.
 
 ## Requirements
 
@@ -36,17 +41,24 @@ Surfaces server, use the exact version shown by Surfaces:
 npm exec --yes \
   --package=@spinworks-ai/surfaces-bridge@0.2.0 \
   -- surfaces-bridge connect \
-  --origin https://surfaces-agent-api-1091410357131.us-east1.run.app \
-  --code SURF-ABCD-2345 \
+  --origin https://surfaces.spinworks.ai \
   --provider codex
 ```
 
-That origin is the current owner-only SlangWorks canary. The Surfaces UI emits
-the exact supported origin; do not substitute a hostname from an older prompt
-or example.
+The bridge asks for the pairing code in a hidden terminal prompt. It refuses
+the legacy `--code` argument so a pairing credential is not copied into process
+arguments or shell history. An automated caller may add `--code-stdin`, but it
+must write the code directly to the child process's stdin; do not put the code
+in a pipeline, environment variable, command substitution, or generated shell
+command. The Surfaces UI emits the exact supported SpinWorks origin; do not
+substitute a hostname from an older prompt or example.
 
 Before consuming a pairing, the bridge confirms the selected provider CLI
-version, Node.js and macOS versions, and the exact Keychain write path. Run
+version, Node.js and macOS versions, and the exact Keychain write path. During
+connection it sends only these bounded runtime fields to Surfaces: `provider`
+(`codex` or `claude`), `providerVersion`, `nodeVersion`, `platform` (`macos`),
+and `platformVersion`. It does not send CLI output, paths, prompts, shell
+history, environment variables, or provider credentials. Run
 `surfaces-bridge diagnose --provider codex` (or `claude`) to repeat those local
 checks without contacting Surfaces or consuming a pairing.
 
@@ -57,6 +69,15 @@ diagnostic with a stable stage, code, and repair action. The bridge reports
 only the stage and code to the pairing origin; it does not send the error or
 repair text. Both fields come from a fixed bridge allowlist; arbitrary local
 error fragments are never accepted as analytics identifiers.
+
+If the Surface issued a session but the first Keychain save returned an
+uncertain result, the diagnostic includes the known connection ID and an exact
+`recover-or-revoke` command. That command resumes only a complete readable
+credential. If no complete credential exists, it fails safe and tells the
+workspace owner to revoke that connection before creating another pairing. A
+later metadata-file failure uses the same command to rebuild metadata from the
+complete Keychain credential. None of these diagnostics prints the pairing
+code, access token, refresh token, or private key.
 
 The bridge renews presence only when explicitly invoked. It is not a daemon and
 does not promise to wake a closed or inactive provider session.
@@ -87,9 +108,18 @@ codes are short-lived and single-use. The Surfaces server also enforces an
 exact self-reported bridge-version compatibility policy; a public package alone
 is not authority to connect. Package integrity and provenance authenticate the
 artifact. The package also contains `release-source-manifest.json`, which binds
-the exact version and public source to the application-tested bridge and
-origin-policy SHA-256 hashes. Connection and refresh-family revocation provide
-server-side containment.
+the exact version to the bridge and origin-policy SHA-256 hashes in this
+protected public repository. Custody is intentionally one-way: the private
+Surfaces application pins an exact public bridge commit and both hashes,
+fetches that public commit, and verifies parity before deployment. The public
+package does not claim or require access to a private application commit.
+Connection and refresh-family revocation provide server-side containment.
+The release verifier physically installs the exact package, asks npm 11.15 to
+return the attestation bundles it cryptographically verified, then decodes that
+same verified SLSA bundle and requires the exact SpinWorks repository,
+`.github/workflows/release.yml`, protected `main` ref, workflow run, tarball
+digest, and release commit. It never substitutes a separately fetched,
+structurally similar bundle for npm's verified evidence.
 
 Please report vulnerabilities privately using the repository's
 [security policy](https://github.com/juanma-spinworks/surfaces-bridge/security/policy).
@@ -100,8 +130,19 @@ Please report vulnerabilities privately using the repository's
 npm test
 ```
 
+The release-only live registry gate is intentionally separate from the routine
+local suite. Run `npm run test:registry-signatures` to fetch npm CLI 11.15.0,
+physically install the pinned signed/provenanced fixture from npmjs.org with
+lifecycle scripts disabled, and execute the exact signature-audit path used by
+the release workflow.
+
+Release maintainers must also activate the authenticated `juanma-spinworks`
+GitHub CLI account and run `node scripts/check-tag-ruleset.mjs` immediately
+before creating or verifying a release tag. The script performs the privileged
+readback needed to prove the exact `v*` ruleset has no bypass actors and prints
+the attestation phrase required by every release-workflow mode.
+
 The public source checkout contains the tests and release checks; the six-file
 npm package does not. From the checkout, `npm test` validates the manifest,
-application-source parity, dependency-free boundary, executable version,
-trusted-origin policy, Keychain process boundary, and exact npm tarball
-contents.
+dependency-free boundary, executable version, trusted-origin policy, pairing
+code input boundary, Keychain process boundary, and exact npm tarball contents.

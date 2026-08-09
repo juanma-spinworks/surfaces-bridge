@@ -1,19 +1,15 @@
 {
-  "schemaVersion": "surfaces.bridge.source.v1",
+  "schemaVersion": "surfaces.bridge.source.v2",
   "package": {
     "name": "@spinworks-ai/surfaces-bridge",
     "version": "0.2.0"
   },
-  "applicationSource": {
-    "repository": "juanma-spinworks/surfaces",
-    "commit": "2f7ef7cef8e7d6c1d5d52b4788776dab861a985d"
-  },
   "files": {
     "surfaces-bridge.mjs": {
-      "sha256": "9b1ff16651dd397b42520abdd2e0bce8a8369f5db69416e1054faa97bd8c0160"
+      "sha256": "2c053a40915c8b2fbbf8713ebd5cfc940a69fd5b9199e0eeefc8cf2512d582e8"
     },
     "origin-policy.mjs": {
-      "sha256": "9435835a6370be1e9b08b50f7c875c41729ee1b66b777116a20e16b9b218d0dc"
+      "sha256": "a877f1bfb6a27e3732bebc5b8a6f840324c12d3eec1e986e90a4f3e4b05a219a"
     }
   }
 }

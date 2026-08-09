@@ -8,16 +8,31 @@ on:
         required: true
         type: string
       mode:
-        description: Bootstrap creates the package; trusted-stage is for later releases
+        description: Bootstrap creates, trusted-stage stages, verify-published proves an approved stage
         required: true
         default: bootstrap
         type: choice
         options:
           - bootstrap
           - trusted-stage
+          - verify-published
       confirmation:
         description: Type the exact confirmation documented in docs/npm-bootstrap.md
         required: true
+        type: string
+      tag_ruleset_attestation:
+        description: Exact admin readback attestation from docs/npm-bootstrap.md
+        required: true
+        type: string
+      publication_run_id:
+        description: Required for verify-published; trusted-stage workflow run ID
+        required: false
+        default: ""
+        type: string
+      publication_run_attempt:
+        description: Required for verify-published; trusted-stage run attempt
+        required: false
+        default: ""
         type: string
 
 concurrency:
@@ -63,7 +78,7 @@ jobs:
           package-manager-cache: false
       - name: Pin the release CLI
         run: |
-          npm install --global npm@11.15.0
+          npm install --global npm@11.15.0 --registry=https://registry.npmjs.org
           test "$(npm --version)" = "11.15.0"
       - name: Verify source, tag, and human confirmation
         run: node scripts/release-preflight.mjs
@@ -71,8 +86,13 @@ jobs:
           RELEASE_CONFIRMATION: ${{ inputs.confirmation }}
           RELEASE_MODE: ${{ inputs.mode }}
           RELEASE_VERSION: ${{ inputs.version }}
+          TAG_RULESET_ATTESTATION: ${{ inputs.tag_ruleset_attestation }}
+          PUBLICATION_RUN_ATTEMPT: ${{ inputs.publication_run_attempt }}
+          PUBLICATION_RUN_ID: ${{ inputs.publication_run_id }}
       - name: Test exact source
-        run: npm test
+        run: |
+          npm test
+          npm run test:registry-signatures
       - name: Refuse generated or dirty source
         run: |
           git diff --exit-code
@@ -129,13 +149,14 @@ jobs:
           package-manager-cache: false
       - name: Pin the release CLI
         run: |
-          npm install --global npm@11.15.0
+          npm install --global npm@11.15.0 --registry=https://registry.npmjs.org
           test "$(npm --version)" = "11.15.0"
       - name: Reverify approved source
         run: |
           test -f release-source-manifest.json
           node scripts/release-preflight.mjs
           npm test
+          npm run test:registry-signatures
           npm pack --dry-run --json > release-pack.json
           node scripts/create-release-manifest.mjs \
             release-pack.json \
@@ -147,6 +168,7 @@ jobs:
           RELEASE_CONFIRMATION: ${{ inputs.confirmation }}
           RELEASE_MODE: ${{ inputs.mode }}
           RELEASE_VERSION: ${{ inputs.version }}
+          TAG_RULESET_ATTESTATION: ${{ inputs.tag_ruleset_attestation }}
       - name: Publish the first public package with provenance
         run: |
           test -n "$NODE_AUTH_TOKEN"
@@ -200,13 +222,14 @@ jobs:
           package-manager-cache: false
       - name: Pin the release CLI
         run: |
-          npm install --global npm@11.15.0
+          npm install --global npm@11.15.0 --registry=https://registry.npmjs.org
           test "$(npm --version)" = "11.15.0"
       - name: Reverify approved source
         run: |
           test -f release-source-manifest.json
           node scripts/release-preflight.mjs
           npm test
+          npm run test:registry-signatures
           npm pack --dry-run --json > release-pack.json
           node scripts/create-release-manifest.mjs \
             release-pack.json \
@@ -218,6 +241,7 @@ jobs:
           RELEASE_CONFIRMATION: ${{ inputs.confirmation }}
           RELEASE_MODE: ${{ inputs.mode }}
           RELEASE_VERSION: ${{ inputs.version }}
+          TAG_RULESET_ATTESTATION: ${{ inputs.tag_ruleset_attestation }}
       - name: Stage through the token-free trusted publisher
         run: npm stage publish --access public
       - name: Record the pending human proof of presence
@@ -227,4 +251,78 @@ jobs:
             echo
             echo "The candidate was staged through OIDC without an npm token."
             echo "A maintainer must now inspect and approve it on npm with 2FA."
+            echo "Publication run ID: ${{ github.run_id }}"
+            echo "Publication run attempt: ${{ github.run_attempt }}"
+            echo "After npm approval, rerun this workflow in verify-published mode with these exact inputs:"
+            echo '```text'
+            echo "version: ${{ needs.prepare.outputs.version }}"
+            echo "mode: verify-published"
+            echo "confirmation: verify @spinworks-ai/surfaces-bridge@${{ needs.prepare.outputs.version }}"
+            echo "publication_run_id: ${{ github.run_id }}"
+            echo "publication_run_attempt: ${{ github.run_attempt }}"
+            echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  verify-trusted:
+    name: Verify approved trusted publication
+    if: inputs.mode == 'verify-published'
+    needs: prepare
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 22.14.0
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - name: Pin the release CLI
+        run: |
+          npm install --global npm@11.15.0 --registry=https://registry.npmjs.org
+          test "$(npm --version)" = "11.15.0"
+      - name: Download the exact trusted-stage candidate
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: release-candidate-${{ needs.prepare.outputs.version }}
+          path: publication-evidence
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ inputs.publication_run_id }}
+      - name: Bind staged evidence to the current protected candidate
+        run: |
+          node scripts/verify-publication-candidate.mjs \
+            publication-evidence/release-manifest.json
+        env:
+          EXPECTED_INTEGRITY: ${{ needs.prepare.outputs.integrity }}
+          EXPECTED_SHASUM: ${{ needs.prepare.outputs.shasum }}
+          PUBLICATION_RUN_ATTEMPT: ${{ inputs.publication_run_attempt }}
+          PUBLICATION_RUN_ID: ${{ inputs.publication_run_id }}
+          RELEASE_VERSION: ${{ inputs.version }}
+      - name: Verify registry integrity, signatures, and provenance
+        run: |
+          node scripts/verify-published-release.mjs \
+            publication-evidence/release-manifest.json \
+            release-receipt.json
+      - name: Record the verified trusted release
+        run: |
+          {
+            echo "## verified trusted npm release"
+            echo
+            echo '```json'
+            cat release-receipt.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Preserve trusted-release evidence
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: verified-release-${{ needs.prepare.outputs.version }}
+          path: |
+            publication-evidence/release-manifest.json
+            release-receipt.json
+          if-no-files-found: error
+          retention-days: 90
+          compression-level: 0
