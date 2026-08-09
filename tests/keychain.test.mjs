@@ -1,10 +1,16 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 import {
+  BridgeDiagnosticError,
   KEYCHAIN_WRITE_SCRIPT,
   assertKeychainWritable,
+  detectProviderCapability,
+  diagnosticFromError,
   encodeCredentialForKeychain,
+  isConnectionFailure,
   loadCredential,
   saveCredential,
 } from "../surfaces-bridge.mjs";
@@ -142,6 +148,22 @@ test("chunked Keychain credentials round-trip with digest validation", () => {
     () => loadCredential(credential.connectionId, read, () => undefined),
     /incomplete or damaged/u,
   );
+});
+
+test("direct CLI failures initialize the diagnostic class before execution", () => {
+  const result = spawnSync(
+    process.execPath,
+    [
+      fileURLToPath(new URL("../surfaces-bridge.mjs", import.meta.url)),
+      "context",
+      "--connection",
+      "conn_missing-for-diagnostic-test",
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(result.status, 1);
+  assert.doesNotMatch(result.stderr, /ReferenceError|before initialization/u);
+  assert.match(result.stderr, /"ok":false/u);
 });
 
 test("credential rotation removes the previous revision after commit", () => {
@@ -317,3 +339,120 @@ function createKeychainHarness() {
     },
   };
 }
+
+test("provider capability detection reports only bounded runtime versions", () => {
+  const invocations = [];
+  const capability = detectProviderCapability(
+    "codex",
+    (file, args, options) => {
+      invocations.push({ file, args, options });
+      return file === "codex" ? "codex-cli 0.144.1\n" : "26.6\n";
+    },
+    {
+      platform: "darwin",
+      home: "/Users/example",
+      path: "/opt/homebrew/bin:/usr/bin:/bin",
+      nodeVersion: "22.16.0",
+    },
+  );
+
+  assert.deepEqual(capability, {
+    provider: "codex",
+    providerVersion: "0.144.1",
+    nodeVersion: "22.16.0",
+    platform: "macos",
+    platformVersion: "26.6",
+  });
+  assert.deepEqual(
+    invocations.map(({ file, args }) => ({ file, args })),
+    [
+      { file: "codex", args: ["--version"] },
+      { file: "/usr/bin/sw_vers", args: ["-productVersion"] },
+    ],
+  );
+  assert.doesNotMatch(JSON.stringify(invocations), /credential|pairing|prompt/u);
+});
+
+test("provider capability detection refuses unsupported providers and versions", () => {
+  assert.throws(
+    () =>
+      detectProviderCapability("other", () => "", {
+        platform: "darwin",
+      }),
+    /codex or claude/u,
+  );
+  assert.throws(
+    () =>
+      detectProviderCapability(
+        "claude",
+        (file) => (file === "claude" ? "unknown" : "26.6"),
+        { platform: "darwin", nodeVersion: "22.16.0" },
+      ),
+    /recognizable version/u,
+  );
+});
+
+test("connection failures expose a stable repairable stage", () => {
+  assert.deepEqual(
+    diagnosticFromError(
+      new BridgeDiagnosticError({
+        code: "provider_capability_unavailable",
+        stage: "capability_detection",
+        message: "The CLI was not found.",
+        repair: "Install the selected provider CLI and retry.",
+      }),
+    ),
+    {
+      ok: false,
+      code: "provider_capability_unavailable",
+      stage: "capability_detection",
+      message: "The CLI was not found.",
+      repair: "Install the selected provider CLI and retry.",
+    },
+  );
+});
+
+test("partial success diagnostics return the stored connection recovery command", () => {
+  const connectionId = "conn_partial-success";
+  const recoveryCommand =
+    "npm exec --yes --package=@spinworks-ai/surfaces-bridge@0.2.0 -- surfaces-bridge context --connection conn_partial-success";
+  assert.deepEqual(
+    diagnosticFromError(
+      new BridgeDiagnosticError({
+        code: "initial_context_failed",
+        stage: "context",
+        message: "The initial context request timed out.",
+        repair: "Resume the stored connection.",
+        connectionId,
+        recoveryCommand,
+      }),
+    ),
+    {
+      ok: false,
+      code: "initial_context_failed",
+      stage: "context",
+      message: "The initial context request timed out.",
+      repair: "Resume the stored connection.",
+      connectionId,
+      recoveryCommand,
+    },
+  );
+});
+
+test("connection analytics allows only fixed stage and code pairs", () => {
+  assert.equal(
+    isConnectionFailure(
+      "capability_detection",
+      "provider_capability_unavailable",
+    ),
+    true,
+  );
+  assert.equal(
+    isConnectionFailure("pairing_start", "provider_capability_unavailable"),
+    false,
+  );
+  assert.equal(
+    isConnectionFailure("presence", "secret_token_abcdef"),
+    false,
+  );
+});
