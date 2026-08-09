@@ -1,55 +1,76 @@
 # npm publication and trusted-release ceremony
 
-The package name is reserved by product decision but cannot be published until
-SpinWorks owns the `spinworks-ai` npm organization.
+This ceremony publishes `@spinworks-ai/surfaces-bridge` from the protected
+public `juanma-spinworks/surfaces-bridge` repository. Confirm first that the
+maintainer controls the `spinworks-ai` npm scope and has account-level 2FA.
 
-## Organization setup
+## First publication: 0.2.0
 
-1. Sign in to npm with the SpinWorks maintainer account.
-2. Create the `spinworks-ai` organization using the free public-packages plan.
-3. Require two-factor authentication for maintainers and package changes.
-4. Confirm that `@spinworks-ai/surfaces-bridge` is unclaimed.
-
-## First publication
-
-npm staged publishing cannot create a brand-new package. The first release must
-therefore be a narrowly controlled bootstrap:
+npm cannot stage a brand-new package, and a trusted publisher cannot be
+configured until the package exists. The first release is therefore a narrow,
+one-use bootstrap exception:
 
 1. Create the public-repository GitHub environment `npm-production`. Restrict it
    to `main`, require a maintainer review, and disallow administrator bypass if
    the repository plan supports that rule.
-2. Require the strict successful `package` and `keychain-macos` checks on
+2. Activate the authenticated `juanma-spinworks` GitHub CLI account and run
+   `node scripts/check-tag-ruleset.mjs` immediately before creating the tag.
+   This admin-only readback verifies ruleset ID `20600302`, named
+   `Immutable release tags`, is active for exactly `refs/tags/v*`, has zero
+   bypass actors and `current_user_can_bypass: never`, forbids update and
+   deletion, and does not forbid initial creation. Anonymous access and the
+   workflow's read-only token cannot prove the bypass list, so the workflow
+   honestly requires the exact attestation phrase printed by this script
+   instead of claiming it repeated the privileged observation.
+
+   ```text
+   ruleset 20600302 read back by juanma-spinworks: active refs/tags/v* no-bypass update+deletion
+   ```
+3. Require the strict successful `package` and `keychain-macos` checks on
    protected `main`, with stale approvals dismissed. Read the protection rule
    back, confirm both checks are green on the exact merge commit, then create
-   and push the immutable tag `v0.1.0` at that commit.
-   Before tagging, confirm `release-source-manifest.json` names the exact green
-   application commit and that its two SHA-256 values match that commit's
-   bridge and origin-policy sources.
-3. Create a shortest-lived granular access token with:
-   - **Bypass 2FA** enabled, because the first direct publication is
-     noninteractive;
-   - **Packages and scopes** Read and write access to the `@spinworks-ai`
-     scope, not merely Organizations permission; and
-   - no unrelated package, organization-management, or user-management access.
-   Put it only in the `npm-production` environment secret
-   `NPM_BOOTSTRAP_TOKEN`. This is a one-release bootstrap exception: npm
-   requires interactive 2FA or a write token with Bypass 2FA for direct
-   package creation.
-4. Run **Release npm package** from `main` with:
-   - version: `0.1.0`
+   and push the immutable tag `v0.2.0` at that commit. Confirm that
+   `release-source-manifest.json` contains the exact public bridge and origin
+   policy SHA-256 values. It deliberately contains no private-application
+   commit: the private application owns the reverse pin to this public commit.
+4. In the npm website, create the shortest-lived granular access token allowed
+   for the single bootstrap run. Enable **Bypass 2FA** because this GitHub job is
+   a noninteractive direct publish. Under **Packages and scopes**, grant
+   **Read and write** only to the `@spinworks-ai` scope; organization-management
+   permission alone does not grant package publishing. Give it no unrelated
+   package, organization, or user permissions. Store it only as the
+   `NPM_BOOTSTRAP_TOKEN` secret on the `npm-production` environment.
+5. Run **Release npm package** from `main` with:
+   - version: `0.2.0`
    - mode: `bootstrap`
-   - confirmation:
-     `publish @spinworks-ai/surfaces-bridge@0.1.0`
-5. Inspect the completed candidate job, its package fingerprint, and the exact
-   source commit before approving the environment deployment.
-6. The guarded job publishes with
-   `npm publish --access public --provenance`, compares the live registry
-   integrity with the approved candidate, and runs `npm audit signatures` from
-   a clean temporary consumer.
-7. Delete the GitHub environment secret and revoke the Bypass-2FA bootstrap
-   token immediately after the verified release, then verify both are absent.
-8. Preserve the workflow run and `verified-release-0.1.0` evidence artifact,
+   - confirmation: `publish @spinworks-ai/surfaces-bridge@0.2.0`
+   - tag_ruleset_attestation: the exact phrase printed by the authenticated
+     admin readback script
+6. Inspect the candidate job, package fingerprint, and exact public source
+   commit before approving the environment deployment. The candidate and
+   publication jobs also use the pinned npm CLI 11.15.0 to physically install
+   and audit an immutable, dependency-free npm package carrying both a registry
+   signature and SLSA provenance. This live gate prevents a lockfile-only or
+   incompatible audit command from reaching an irreversible publish step.
+7. The guarded job publishes with
+   `npm publish --access public --provenance`, compares live registry integrity
+   with the approved candidate, physically installs that exact version with
+   lifecycle scripts disabled, and runs npm's cryptographic signature and
+   Sigstore attestation audit from a clean temporary consumer with verified
+   bundles included in its JSON result. The verifier decodes that same
+   npm-verified SLSA bundle—not a later fetch—and requires the exact repository,
+   release workflow, tarball, workflow run, and exact public release commit.
+8. Delete the GitHub environment secret and revoke the granular Bypass-2FA
+   token immediately after the verified release; then verify both are absent.
+9. Preserve the workflow run and `verified-release-0.2.0` evidence artifact,
    then repeat clean-Mac Codex and Claude enrollment before external alpha.
+
+The token is not a substitute for maintaining account-level 2FA. npm currently
+requires either interactive 2FA or a granular write token created with Bypass
+2FA for a direct package creation. Only granular tokens are supported, and
+granular tokens must be created in the npm website. This exception exists only
+because staged publishing and trusted-publisher setup both require an existing
+package.
 
 The workflow pins Node.js 22.14.0, npm CLI 11.15.0, and every GitHub-owned
 action to an immutable commit. It refuses a branch other than public `main`, a
@@ -68,13 +89,42 @@ After the package exists:
    - allowed action: stage-only `npm stage publish`
 2. In package publishing access, select
    **Require two-factor authentication and disallow tokens**.
-3. Remove any remaining npm publication token.
-4. For each later version, merge and test the version bump, tag the exact
-   current `main`, then run the workflow in `trusted-stage` mode with the exact
-   confirmation `stage @spinworks-ai/surfaces-bridge@VERSION`.
-5. Inspect the staged tarball on npm, approve it with maintainer 2FA, and
-   independently verify registry integrity, signatures, provenance, and
-   clean-machine execution before Surfaces emits the new version.
+3. Confirm that no npm publication token remains.
+4. For each version, merge and test the version bump. Immediately before
+   tagging, rerun the authenticated admin ruleset readback above, then tag the
+   exact current `main`. Run the workflow in `trusted-stage` mode with
+   confirmation `stage @spinworks-ai/surfaces-bridge@VERSION` and the exact
+   `tag_ruleset_attestation` phrase printed by that readback.
+5. Inspect the staged record and tarball on npm, then approve it with
+   maintainer 2FA. Staging does not require 2FA; approval always does.
+6. Record the trusted-stage workflow's numeric run ID and run attempt from its
+   summary. After npm reports the version live, rerun **Release npm package**
+   from the same tagged `main` commit with all of these inputs:
+   - version: `VERSION`
+   - mode: `verify-published`
+   - confirmation: `verify @spinworks-ai/surfaces-bridge@VERSION`
+   - tag_ruleset_attestation: rerun the authenticated admin readback immediately
+     before this workflow and paste its exact phrase
+   - publication_run_id: the exact trusted-stage workflow run ID
+   - publication_run_attempt: the exact trusted-stage run attempt
 
-Trusted staging uses GitHub OIDC and carries no npm token. The npm package must
-already exist because staged publishing cannot create a brand-new package.
+   The verification job downloads that exact trusted-stage run's preserved
+   candidate manifest, proves its package fingerprint, commit, workflow mode,
+   run ID, and attempt match the approved release, then compares registry
+   integrity and shasum, cryptographically audits registry signatures and
+   provenance, and preserves a verified receipt. It never substitutes evidence
+   generated by the later verification run for the publishing run's evidence.
+7. Only after that verification succeeds may the private Surfaces application
+   update its allowlist to the exact public bridge commit, version, and source
+   hashes and run its own fetch-and-parity deployment gate.
+
+Trusted staging uses GitHub OIDC and carries no npm token. npm's current
+staged-publishing requirements are npm CLI 11.15.0 or later and Node.js 22.14.0
+or later. The package must already exist because staged publishing cannot
+create a brand-new package.
+
+Primary npm references:
+
+- <https://docs.npmjs.com/staged-publishing/>
+- <https://docs.npmjs.com/trusted-publishers/>
+- <https://docs.npmjs.com/creating-and-viewing-access-tokens/>

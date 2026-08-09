@@ -18,9 +18,10 @@
   },
   "scripts": {
     "check": "node scripts/check-package.mjs && node scripts/check-release-workflow.mjs && npm pack --dry-run --json",
-    "test": "node --test tests/keychain.test.mjs tests/origin-policy.test.mjs && npm run check && npm run test:clean-consumer",
+    "test": "node --test tests/keychain.test.mjs tests/origin-policy.test.mjs tests/provenance.test.mjs tests/tag-ruleset.test.mjs && npm run check && npm run test:clean-consumer",
     "test:clean-consumer": "node scripts/check-clean-consumer.mjs",
-    "test:keychain-macos": "node --test tests/keychain-macos.test.mjs"
+    "test:keychain-macos": "node --test tests/keychain-macos.test.mjs",
+    "test:registry-signatures": "npm exec --yes --registry=https://registry.npmjs.org --package=npm@11.15.0 -- node scripts/check-registry-signatures.mjs"
   },
   "repository": {
     "type": "git",

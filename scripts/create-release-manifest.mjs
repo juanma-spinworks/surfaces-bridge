@@ -59,7 +59,6 @@ const releaseManifest = {
     unpackedSize: pack.unpackedSize,
   },
   protocolVersion: protocolMatch.groups.version,
-  applicationSource: releaseSource.applicationSource,
   sourceFiles: releaseSource.files,
   source: {
     repository: `${githubServerUrl}/${githubRepository}`,

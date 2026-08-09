@@ -37,11 +37,13 @@ assert.deepEqual(
     check:
       "node scripts/check-package.mjs && node scripts/check-release-workflow.mjs && npm pack --dry-run --json",
     test:
-      "node --test tests/keychain.test.mjs tests/origin-policy.test.mjs && npm run check && npm run test:clean-consumer",
+      "node --test tests/keychain.test.mjs tests/origin-policy.test.mjs tests/provenance.test.mjs tests/tag-ruleset.test.mjs && npm run check && npm run test:clean-consumer",
     "test:clean-consumer":
       "node scripts/check-clean-consumer.mjs",
     "test:keychain-macos":
       "node --test tests/keychain-macos.test.mjs",
+    "test:registry-signatures":
+      "npm exec --yes --registry=https://registry.npmjs.org --package=npm@11.15.0 -- node scripts/check-registry-signatures.mjs",
   },
   "npm publish lifecycle scripts must remain absent",
 );
@@ -99,13 +101,43 @@ assert.match(
 );
 assert.match(
   source,
+  /args\.code !== undefined \|\|[\s\S]*key\.startsWith\("code="\)[\s\S]*Pairing codes are not accepted in command arguments/u,
+  "pairing codes must be refused in argv",
+);
+assert.match(
+  source,
+  /args\["code-stdin"\] === true[\s\S]*readBoundedPairingCodeInput\(input\)[\s\S]*input\.isTTY !== true[\s\S]*readHiddenPairingCode/u,
+  "pairing codes must use bounded stdin or a hidden TTY prompt",
+);
+assert.doesNotMatch(
+  source,
+  /required\(args, "code"\)/u,
+  "pairing codes must never be read from command arguments",
+);
+assert.match(
+  source,
   /process\.stderr\.write\(`\$\{JSON\.stringify\(diagnostic\)\}\\n`\)/u,
   "connection failures must emit machine-readable staged diagnostics",
 );
 assert.match(
   source,
-  /"context"[\s\S]*recoveryCommand: recoveryCommandFor\("context", connectionId\)[\s\S]*"presence"[\s\S]*recoveryCommand: recoveryCommandFor\("presence", connectionId\)/u,
-  "post-pairing failures must return the stored connection and an executable recovery command",
+  /persistConnectionCredential\(\{ connectionId, credential, metadata \}\)[\s\S]*"context"[\s\S]*recoveryCommand: recoveryCommandFor\("context", connectionId\)[\s\S]*"presence"[\s\S]*recoveryCommand: recoveryCommandFor\("presence", connectionId\)/u,
+  "credential custody and post-pairing failures must return executable recovery paths",
+);
+assert.match(
+  source,
+  /export async function persistConnectionCredential[\s\S]*could not confirm whether its Keychain credential was committed[\s\S]*safe in Keychain, but its local metadata file was not written[\s\S]*credentialRecoveryFor\(connectionId\)/u,
+  "first credential-save uncertainty and later metadata failure must be distinct",
+);
+assert.match(
+  source,
+  /recover-or-revoke[\s\S]*isCompleteRecoveryCredential[\s\S]*actionRequired: "revoke_connection"[\s\S]*revoke this connection ID/u,
+  "the executable recovery command must fail safe to human revocation",
+);
+assert.match(
+  source,
+  /loadRecoverableCredential[\s\S]*legacy storage format/u,
+  "recovery must reject legacy storage even when its JSON is readable",
 );
 assert.match(
   source,
@@ -114,7 +146,7 @@ assert.match(
 );
 assert.match(
   source,
-  /body: JSON\.stringify\(\{\s*code,\s*failureStage: diagnostic\.stage,\s*failureCode: diagnostic\.code,\s*\}\)/u,
+  /body: JSON\.stringify\(\{\s*code: attempt\.code,\s*failureStage: diagnostic\.stage,\s*failureCode: diagnostic\.code,\s*\}\)/u,
   "failure analytics must contain only the pairing credential and fixed diagnostic identifiers",
 );
 assert.match(
@@ -187,25 +219,26 @@ assert.match(
   /credential\.origin = resolveSurfaceOrigin\(credential\.origin/u,
   "stored credentials must revalidate the Surface origin before reuse",
 );
+assert.match(
+  source,
+  /assertSupportedNodeVersion\(nodeVersion\)/u,
+  "the executable must enforce the documented Node.js runtime floor",
+);
 assert.ok(
   source.indexOf("export class BridgeDiagnosticError") <
     source.lastIndexOf("if (isDirectExecution())"),
   "direct CLI execution must begin only after diagnostic classes initialize",
 );
 
-assert.equal(releaseSource.schemaVersion, "surfaces.bridge.source.v1");
+assert.equal(releaseSource.schemaVersion, "surfaces.bridge.source.v2");
 assert.deepEqual(releaseSource.package, {
   name: manifest.name,
   version: manifest.version,
 });
 assert.equal(
-  releaseSource.applicationSource?.repository,
-  "juanma-spinworks/surfaces",
-);
-assert.match(
-  releaseSource.applicationSource?.commit ?? "",
-  /^[0-9a-f]{40}$/u,
-  "application source must be an exact Git commit",
+  releaseSource.applicationSource,
+  undefined,
+  "the public package must not claim or require a private application commit",
 );
 assert.deepEqual(
   Object.keys(releaseSource.files ?? {}).sort(),
@@ -226,6 +259,27 @@ assert.match(
   /https:\/\/github\.com\/juanma-spinworks\/surfaces-bridge\/security\/policy/u,
   "the packaged security-reporting link must resolve outside the tarball",
 );
+for (const disclosure of [
+  "providerVersion",
+  "nodeVersion",
+  "platformVersion",
+  "one-way",
+  "pins an exact public bridge commit",
+]) {
+  assert.ok(readme.includes(disclosure), `README must disclose ${disclosure}`);
+}
+for (const retiredOrigin of [
+  "surfaces.slangworks.com",
+  "chipionero.chatgpt.site",
+  "surfaces-agent-api-1091410357131.us-east1.run.app",
+  "agents.surfaces.spinworks.ai",
+]) {
+  assert.doesNotMatch(
+    `${originPolicy}\n${readme}`,
+    new RegExp(retiredOrigin.replaceAll(".", "\\."), "u"),
+    `final package must not trust or document ${retiredOrigin}`,
+  );
+}
 assert.doesNotMatch(
   readme,
   /\[SECURITY\.md\]\(SECURITY\.md\)/u,

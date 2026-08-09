@@ -124,7 +124,7 @@ try {
   assert.match(consumer.stdout, /^Usage:$/mu);
   assert.match(
     consumer.stdout,
-    /surfaces-bridge connect --origin <url> --code <SURF-code>/u,
+    /surfaces-bridge connect --origin <url> --provider <codex\|claude> \[--code-stdin\]/u,
   );
   assert.doesNotMatch(
     `${consumer.stdout}\n${consumer.stderr}`,

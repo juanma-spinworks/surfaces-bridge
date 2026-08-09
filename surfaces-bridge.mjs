@@ -17,6 +17,8 @@ import {
 } from "node:fs";
 import { homedir, platform } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline/promises";
+import { Writable } from "node:stream";
 import { pathToFileURL } from "node:url";
 
 import { resolveSurfaceOrigin } from "./origin-policy.mjs";
@@ -25,14 +27,17 @@ const PROTOCOL_VERSION = "surfaces.coms.v1";
 const BRIDGE_KIND = "surfaces-bridge";
 const BRIDGE_PACKAGE_NAME = "@spinworks-ai/surfaces-bridge";
 const BRIDGE_VERSION = "0.2.0";
-const KEYCHAIN_SERVICE = "com.slangworks.surfaces.bridge";
+const KEYCHAIN_SERVICE = "ai.spinworks.surfaces.bridge";
 const KEYCHAIN_CHUNK_LENGTH = 96;
 const KEYCHAIN_MANIFEST_PATTERN =
   /^surfaces-keychain-v2:([0-9a-f]{32}):(\d{1,2}):([A-Za-z0-9_-]{43})$/u;
 const MAX_KEYCHAIN_CHUNKS = 64;
 const CONNECTION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u;
+const PAIRING_CODE_PATTERN = /^SURF-[A-Z0-9]{4}-[A-Z0-9]{4}$/u;
+const MAX_PAIRING_CODE_INPUT_BYTES = 64;
 const VERSION_PATTERN = /\b\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?\b/u;
 const OS_VERSION_PATTERN = /\b\d+\.\d+(?:\.\d+)?(?:[-+][0-9A-Za-z.-]+)?\b/u;
+const MINIMUM_NODE_VERSION = Object.freeze([22, 14, 0]);
 const PROVIDERS = new Set(["codex", "claude"]);
 const CONNECTION_FAILURE_POLICY = Object.freeze({
   platform_check: Object.freeze(["unsupported_local_platform"]),
@@ -114,10 +119,12 @@ const METADATA_DIRECTORY = join(
 
 async function runCli(values) {
   const [command, ...argumentList] = values;
-  const argumentsByName = parseArguments(argumentList);
+  let argumentsByName = {};
+  const connectionAttempt = {};
   try {
+    argumentsByName = parseArguments(argumentList);
     if (command === "connect") {
-      await connect(argumentsByName);
+      await connect(argumentsByName, connectionAttempt);
     } else if (command === "diagnose") {
       await diagnose(argumentsByName);
     } else if (command === "context") {
@@ -128,6 +135,8 @@ async function runCli(values) {
       await presence(argumentsByName);
     } else if (command === "refresh") {
       await refresh(argumentsByName);
+    } else if (command === "recover-or-revoke") {
+      recoverOrRevoke(argumentsByName);
     } else if (command === "status") {
       status(argumentsByName);
     } else {
@@ -137,7 +146,7 @@ async function runCli(values) {
   } catch (error) {
     const diagnostic = diagnosticFromError(error);
     if (command === "connect") {
-      await reportConnectionFailure(argumentsByName, diagnostic).catch(
+      await reportConnectionFailure(connectionAttempt, diagnostic).catch(
         () => undefined,
       );
     }
@@ -146,21 +155,27 @@ async function runCli(values) {
   }
 }
 
-async function connect(args) {
+async function connect(args, connectionAttempt = {}) {
   const input = await connectionStage(
     "input_validation",
     "connection_input_invalid",
     "Use the exact generated prompt without editing its origin, code, or provider.",
-    () => {
+    async () => {
       const allowLocalOrigin = args["allow-local-origin"] === true;
-      return {
+      const resolved = {
         allowLocalOrigin,
-        code: required(args, "code"),
         origin: resolveSurfaceOrigin(required(args, "origin"), {
           allowLocal: allowLocalOrigin,
         }),
         provider: requiredProvider(args),
       };
+      const code = await readPairingCode(args);
+      Object.assign(connectionAttempt, {
+        allowLocalOrigin,
+        code,
+        origin: resolved.origin,
+      });
+      return { ...resolved, code };
     },
   );
   await connectionStage(
@@ -205,6 +220,8 @@ async function connect(args) {
           code: input.code,
           publicKey: encodeBase64Url(publicKeyRaw),
         }),
+      }).catch((error) => {
+        throw sanitizedPairingStartError(error);
       }),
   );
   const challenge = start.challenge;
@@ -250,6 +267,17 @@ async function connect(args) {
   }
   const connectionId = assertConnectionId(connection.connectionId);
 
+  const metadata = {
+    connectionId,
+    origin: input.origin,
+    clientKind: BRIDGE_KIND,
+    clientVersion: BRIDGE_VERSION,
+    capability,
+    role: connection.role,
+    tokenExpiresAt: connection.tokenExpiresAt,
+    refreshTokenExpiresAt: connection.refreshTokenExpiresAt,
+    connectedAt: new Date().toISOString(),
+  };
   const credential = {
     origin: input.origin,
     connectionId,
@@ -258,27 +286,10 @@ async function connect(args) {
     refreshToken: connection.refreshToken,
     refreshTokenExpiresAt: connection.refreshTokenExpiresAt,
     privateKeyPem: privateKey.export({ format: "pem", type: "pkcs8" }),
+    metadata,
     ...(input.allowLocalOrigin ? { allowLocalOrigin: true } : {}),
   };
-  await connectionStage(
-    "credential_store",
-    "credential_store_failed",
-    "Ask the human to revoke this incomplete connection, approve Keychain access, and create a fresh prompt.",
-    () => {
-      saveCredential(connectionId, credential);
-      saveMetadata({
-        connectionId,
-        origin: input.origin,
-        clientKind: BRIDGE_KIND,
-        clientVersion: BRIDGE_VERSION,
-        capability,
-        role: connection.role,
-        tokenExpiresAt: connection.tokenExpiresAt,
-        refreshTokenExpiresAt: connection.refreshTokenExpiresAt,
-        connectedAt: new Date().toISOString(),
-      });
-    },
-  );
+  await persistConnectionCredential({ connectionId, credential, metadata });
 
   const roleContext = await connectionStage(
     "context",
@@ -371,28 +382,153 @@ async function diagnose(args) {
   });
 }
 
-async function reportConnectionFailure(args, diagnostic) {
+async function reportConnectionFailure(attempt, diagnostic) {
   if (
-    !isConnectionFailure(diagnostic.stage, diagnostic.code)
+    !isConnectionFailure(diagnostic.stage, diagnostic.code) ||
+    typeof attempt.origin !== "string" ||
+    typeof attempt.code !== "string"
   ) {
     return;
   }
-  const allowLocalOrigin = args["allow-local-origin"] === true;
-  const origin = resolveSurfaceOrigin(required(args, "origin"), {
-    allowLocal: allowLocalOrigin,
+  const origin = resolveSurfaceOrigin(attempt.origin, {
+    allowLocal: attempt.allowLocalOrigin === true,
   });
-  const code = required(args, "code");
   await fetch(`${origin}/api/agent/connect/attempt`, {
     method: "POST",
     headers: {
       "content-type": "application/json",
     },
     body: JSON.stringify({
-      code,
+      code: attempt.code,
       failureStage: diagnostic.stage,
       failureCode: diagnostic.code,
     }),
     signal: AbortSignal.timeout(3_000),
+  });
+}
+
+export async function readPairingCode(args, channels = {}) {
+  if (
+    args.code !== undefined ||
+    Object.keys(args).some((key) => key.startsWith("code="))
+  ) {
+    throw new Error(
+      "Pairing codes are not accepted in command arguments. Omit --code for the hidden TTY prompt, or use --code-stdin.",
+    );
+  }
+  if (
+    args["code-stdin"] !== undefined &&
+    args["code-stdin"] !== true
+  ) {
+    throw new Error("--code-stdin does not accept a value.");
+  }
+
+  const input = channels.input ?? process.stdin;
+  const output = channels.output ?? process.stderr;
+  let rawCode;
+  if (args["code-stdin"] === true) {
+    rawCode = await readBoundedPairingCodeInput(input);
+  } else {
+    if (input.isTTY !== true) {
+      throw new Error(
+        "A hidden TTY is required for the pairing code. Use --code-stdin only when the caller can provide the code through stdin without placing it in a shell command.",
+      );
+    }
+    const hiddenPrompt = channels.hiddenPrompt ?? readHiddenPairingCode;
+    rawCode = await hiddenPrompt(input, output);
+  }
+
+  if (!PAIRING_CODE_PATTERN.test(rawCode)) {
+    throw new Error("The pairing code format is invalid.");
+  }
+  return rawCode;
+}
+
+async function readBoundedPairingCodeInput(input) {
+  return new Promise((resolve, reject) => {
+    let value = "";
+    const cleanup = () => {
+      input.off("data", onData);
+      input.off("end", onEnd);
+      input.off("error", onError);
+    };
+    const fail = (message) => {
+      cleanup();
+      input.pause?.();
+      reject(new Error(message));
+    };
+    const accept = (line) => {
+      cleanup();
+      input.pause?.();
+      resolve(line.endsWith("\r") ? line.slice(0, -1) : line);
+    };
+    const onData = (chunk) => {
+      value += Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk);
+      const newlineIndex = value.indexOf("\n");
+      if (newlineIndex >= 0) {
+        const line = value.slice(0, newlineIndex);
+        const remainder = value.slice(newlineIndex + 1);
+        if (remainder.length > 0) {
+          fail("The pairing code input must contain exactly one line.");
+          return;
+        }
+        if (Buffer.byteLength(line, "utf8") > MAX_PAIRING_CODE_INPUT_BYTES) {
+          fail("The pairing code input is invalid.");
+          return;
+        }
+        accept(line);
+        return;
+      }
+      if (Buffer.byteLength(value, "utf8") > MAX_PAIRING_CODE_INPUT_BYTES) {
+        fail("The pairing code input is invalid.");
+      }
+    };
+    const onEnd = () => accept(value);
+    const onError = () => fail("The pairing code input could not be read.");
+
+    input.on("data", onData);
+    input.once("end", onEnd);
+    input.once("error", onError);
+    input.resume?.();
+  });
+}
+
+async function readHiddenPairingCode(input, output) {
+  let muted = false;
+  const maskedOutput = new Writable({
+    write(chunk, encoding, callback) {
+      if (!muted) output.write(chunk, encoding);
+      callback();
+    },
+  });
+  const readline = createInterface({
+    input,
+    output: maskedOutput,
+    terminal: true,
+  });
+  output.write("Surfaces pairing code: ");
+  muted = true;
+  try {
+    return await readline.question("");
+  } finally {
+    muted = false;
+    readline.close();
+    output.write("\n");
+  }
+}
+
+function sanitizedPairingStartError(error) {
+  const allowedCode =
+    error instanceof BridgeDiagnosticError &&
+    isConnectionFailure("pairing_start", error.code)
+      ? error.code
+      : "pairing_start_failed";
+  return new BridgeDiagnosticError({
+    code: allowedCode,
+    stage: "pairing_start",
+    message: "The Surface rejected or could not process the pairing request.",
+    repair: "Create a fresh pairing code and retry from the exact generated connection prompt.",
+    status: Number.isInteger(error?.status) ? error.status : undefined,
   });
 }
 
@@ -440,6 +576,120 @@ async function refresh(args) {
     refreshTokenExpiresAt: session.refreshTokenExpiresAt,
     recovered: session.recovered,
   });
+}
+
+function recoverOrRevoke(args) {
+  const connectionId = resolveConnectionId(args);
+  const result = recoverCredentialOrRequireRevocation(connectionId);
+  writeJson(result);
+  if (!result.recovered) process.exitCode = 2;
+}
+
+export async function persistConnectionCredential(
+  { connectionId, credential, metadata },
+  actions = {},
+) {
+  const saveCredentialAction = actions.saveCredential ?? saveCredential;
+  const saveMetadataAction = actions.saveMetadata ?? saveMetadata;
+  const recovery = credentialRecoveryFor(connectionId);
+  try {
+    await saveCredentialAction(connectionId, credential);
+  } catch {
+    throw new BridgeDiagnosticError({
+      code: "credential_store_failed",
+      stage: "credential_store",
+      message:
+        "The Surface issued a session, but the bridge could not confirm whether its Keychain credential was committed.",
+      repair:
+        "Run the recovery command. It will resume only a complete credential; otherwise it will require the human to revoke this connection before re-pairing.",
+      ...recovery,
+    });
+  }
+  try {
+    await saveMetadataAction(metadata);
+  } catch {
+    throw new BridgeDiagnosticError({
+      code: "credential_store_failed",
+      stage: "credential_store",
+      message:
+        "The credential is safe in Keychain, but its local metadata file was not written.",
+      repair:
+        "Run the recovery command with this connection ID to rebuild local metadata.",
+      ...recovery,
+    });
+  }
+}
+
+export function recoverCredentialOrRequireRevocation(
+  connectionId,
+  actions = {},
+) {
+  assertConnectionId(connectionId);
+  const loadCredentialAction =
+    actions.loadCredential ??
+    ((id) =>
+      loadRecoverableCredential(
+        id,
+        actions.run ?? execFileSync,
+        actions.platformCheck ?? assertMacKeychain,
+      ));
+  const saveMetadataAction = actions.saveMetadata ?? saveMetadata;
+  let credential;
+  try {
+    credential = loadCredentialAction(connectionId);
+  } catch {
+    return revocationRequired(connectionId);
+  }
+  if (!isCompleteRecoveryCredential(credential, connectionId)) {
+    return revocationRequired(connectionId);
+  }
+  const metadata = credential.metadata;
+  if (
+    !metadata ||
+    metadata.connectionId !== connectionId ||
+    metadata.origin !== credential.origin
+  ) {
+    return revocationRequired(connectionId);
+  }
+  try {
+    saveMetadataAction({
+      ...metadata,
+      tokenExpiresAt: credential.tokenExpiresAt,
+      refreshTokenExpiresAt: credential.refreshTokenExpiresAt,
+      recoveredAt: new Date().toISOString(),
+    });
+  } catch {
+    return {
+      recovered: false,
+      connectionId,
+      actionRequired: "retry_recovery",
+      instruction:
+        "The complete credential remains in macOS Keychain. Repair local filesystem access, then run this same recovery command again.",
+      retryCommand: credentialRecoveryFor(connectionId).recoveryCommand,
+    };
+  }
+  return {
+    recovered: true,
+    connectionId,
+    nextCommand: recoveryCommandFor("context", connectionId),
+  };
+}
+
+function credentialRecoveryFor(connectionId) {
+  return {
+    connectionId: assertConnectionId(connectionId),
+    recoveryCommand: recoveryCommandFor("recover-or-revoke", connectionId),
+  };
+}
+
+function revocationRequired(connectionId) {
+  return {
+    recovered: false,
+    connectionId: assertConnectionId(connectionId),
+    actionRequired: "revoke_connection",
+    instruction:
+      "Ask a workspace owner to open https://surfaces.spinworks.ai, revoke this connection ID, and only then create a fresh pairing.",
+  };
 }
 
 function status(args) {
@@ -552,6 +802,11 @@ export function detectProviderCapability(
   if (currentPlatform !== "darwin") {
     throw new Error("The Instant connection beta currently requires macOS.");
   }
+  const nodeVersion = readDetectedVersion(
+    environment.nodeVersion ?? process.versions.node,
+    "Node.js",
+  );
+  assertSupportedNodeVersion(nodeVersion);
   const providerOutput = run(selectedProvider, ["--version"], {
     encoding: "utf8",
     env: {
@@ -580,10 +835,7 @@ export function detectProviderCapability(
   return {
     provider: selectedProvider,
     providerVersion: readDetectedVersion(providerOutput, selectedProvider),
-    nodeVersion: readDetectedVersion(
-      environment.nodeVersion ?? process.versions.node,
-      "Node.js",
-    ),
+    nodeVersion,
     platform: "macos",
     platformVersion: readDetectedVersion(
       platformOutput,
@@ -591,6 +843,33 @@ export function detectProviderCapability(
       OS_VERSION_PATTERN,
     ),
   };
+}
+
+export function assertSupportedNodeVersion(version) {
+  const normalized = String(version);
+  const coreWithPrerelease = normalized.split("+", 1)[0];
+  if (coreWithPrerelease.includes("-")) {
+    throw new Error("Surfaces bridge requires a stable Node.js release.");
+  }
+  const numeric = coreWithPrerelease
+    .split(".")
+    .slice(0, 3)
+    .map(Number);
+  if (
+    numeric.length !== 3 ||
+    numeric.some((part) => !Number.isSafeInteger(part) || part < 0)
+  ) {
+    throw new Error("Node.js did not report a recognizable version.");
+  }
+  let comparison = 0;
+  for (let index = 0; index < numeric.length; index += 1) {
+    if (numeric[index] === MINIMUM_NODE_VERSION[index]) continue;
+    comparison = numeric[index] > MINIMUM_NODE_VERSION[index] ? 1 : -1;
+    break;
+  }
+  if (comparison < 0) {
+    throw new Error("Surfaces bridge requires Node.js 22.14.0 or newer.");
+  }
 }
 
 async function signedFetch(credential, method, path, payload) {
@@ -879,6 +1158,10 @@ export function loadCredential(
       `No Keychain credential was found for ${connectionId}. Pair again.`,
     );
   }
+  return decodeCredentialFromKeychain(connectionId, stored, run);
+}
+
+function decodeCredentialFromKeychain(connectionId, stored, run) {
   let credential;
   try {
     const manifest = parseKeychainManifest(stored);
@@ -909,6 +1192,40 @@ export function loadCredential(
     allowLocal: credential.allowLocalOrigin === true,
   });
   return credential;
+}
+
+export function loadRecoverableCredential(
+  connectionId,
+  run = execFileSync,
+  platformCheck = assertMacKeychain,
+) {
+  assertConnectionId(connectionId);
+  platformCheck();
+  const stored = readKeychainSecret(connectionId, run);
+  if (!parseKeychainManifest(stored)) {
+    throw new Error(
+      `The Keychain credential for ${connectionId} uses a legacy storage format and cannot be safely recovered.`,
+    );
+  }
+  return decodeCredentialFromKeychain(connectionId, stored, run);
+}
+
+function isCompleteRecoveryCredential(credential, connectionId) {
+  return (
+    credential &&
+    typeof credential === "object" &&
+    credential.connectionId === connectionId &&
+    typeof credential.origin === "string" &&
+    credential.origin.length > 0 &&
+    typeof credential.accessToken === "string" &&
+    credential.accessToken.length > 0 &&
+    typeof credential.refreshToken === "string" &&
+    credential.refreshToken.length > 0 &&
+    typeof credential.privateKeyPem === "string" &&
+    credential.privateKeyPem.length > 0 &&
+    Number.isFinite(credential.tokenExpiresAt) &&
+    Number.isFinite(credential.refreshTokenExpiresAt)
+  );
 }
 
 function readKeychainSecret(account, run = execFileSync) {
@@ -1052,7 +1369,7 @@ function parseArguments(values) {
   for (let index = 0; index < values.length; index += 1) {
     const value = values[index];
     if (!value.startsWith("--")) {
-      throw new Error(`Unexpected argument: ${value}`);
+      throw new Error("Unexpected positional argument.");
     }
     const key = value.slice(2);
     const next = values[index + 1];
@@ -1190,14 +1507,16 @@ function printUsage() {
 
 Usage:
   surfaces-bridge diagnose --provider <codex|claude>
-  surfaces-bridge connect --origin <url> --code <SURF-code> --provider <codex|claude> [--allow-local-origin]
+  surfaces-bridge connect --origin <url> --provider <codex|claude> [--code-stdin] [--allow-local-origin]
   surfaces-bridge context [--connection <id>] [--cursor <event-id>]
   surfaces-bridge event [--connection <id>] --file <event.json>
   surfaces-bridge presence [--connection <id>]
   surfaces-bridge refresh [--connection <id>]
+  surfaces-bridge recover-or-revoke --connection <id>
   surfaces-bridge status [--connection <id>]
 
 diagnose contacts no network service and consumes no pairing credential.
+connect prompts for the pairing code without echoing it; --code-stdin is for callers that can write directly to stdin without shell interpolation.
 The private device key and access token are stored in macOS Keychain.
 `);
 }

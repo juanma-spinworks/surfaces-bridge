@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
+import { TAG_RULESET_ATTESTATION } from "./tag-ruleset-policy.mjs";
+
 const PACKAGE_NAME = "@spinworks-ai/surfaces-bridge";
 const REPOSITORY = "juanma-spinworks/surfaces-bridge";
 
@@ -17,22 +19,54 @@ const manifest = JSON.parse(
 const version = required("RELEASE_VERSION");
 const mode = required("RELEASE_MODE");
 const confirmation = required("RELEASE_CONFIRMATION");
+const tagRulesetAttestation = required("TAG_RULESET_ATTESTATION");
 const githubSha = required("GITHUB_SHA");
+const publicationRunId = process.env.PUBLICATION_RUN_ID?.trim() ?? "";
+const publicationRunAttempt =
+  process.env.PUBLICATION_RUN_ATTEMPT?.trim() ?? "";
 
 assert.equal(process.env.GITHUB_EVENT_NAME, "workflow_dispatch");
 assert.equal(process.env.GITHUB_REPOSITORY, REPOSITORY);
 assert.equal(process.env.GITHUB_REF, "refs/heads/main");
 assert.match(githubSha, /^[0-9a-f]{40}$/u);
 assert.equal(manifest.name, PACKAGE_NAME);
+assert.equal(
+  tagRulesetAttestation,
+  TAG_RULESET_ATTESTATION,
+  "release-tag ruleset admin readback was not explicitly attested",
+);
 assert.equal(version, manifest.version);
-assert.ok(["bootstrap", "trusted-stage"].includes(mode), "invalid release mode");
+assert.ok(
+  ["bootstrap", "trusted-stage", "verify-published"].includes(mode),
+  "invalid release mode",
+);
 
-const confirmationVerb = mode === "bootstrap" ? "publish" : "stage";
+const confirmationVerb =
+  mode === "bootstrap"
+    ? "publish"
+    : mode === "trusted-stage"
+      ? "stage"
+      : "verify";
 assert.equal(
   confirmation,
   `${confirmationVerb} ${PACKAGE_NAME}@${version}`,
   "human confirmation does not match the exact release",
 );
+if (mode === "verify-published") {
+  assert.match(publicationRunId, /^\d+$/u, "publication run ID is required");
+  assert.match(
+    publicationRunAttempt,
+    /^\d+$/u,
+    "publication run attempt is required",
+  );
+} else {
+  assert.equal(publicationRunId, "", "publication run ID is verify-only");
+  assert.equal(
+    publicationRunAttempt,
+    "",
+    "publication run attempt is verify-only",
+  );
+}
 
 const git = (...args) =>
   execFileSync("git", args, {
