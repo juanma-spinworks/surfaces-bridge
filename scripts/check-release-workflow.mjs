@@ -5,6 +5,10 @@ const workflow = readFileSync(
   new URL("../.github/workflows/release.yml", import.meta.url),
   "utf8",
 );
+const ciWorkflow = readFileSync(
+  new URL("../.github/workflows/ci.yml", import.meta.url),
+  "utf8",
+);
 const preflight = readFileSync(
   new URL("./release-preflight.mjs", import.meta.url),
   "utf8",
@@ -213,6 +217,16 @@ assert.doesNotMatch(
 assert.match(workflow, /run: npm run test:keychain-macos/u);
 assert.match(
   workflow,
+  /run: npm run test:keychain-macos\s+env:\s+SURFACES_REAL_KEYCHAIN_TEST: "1"/u,
+  "the real Keychain integration must require explicit release-workflow opt-in",
+);
+assert.match(
+  ciWorkflow,
+  /run: npm run test:keychain-macos\s+env:\s+SURFACES_REAL_KEYCHAIN_TEST: "1"/u,
+  "the real Keychain integration must require explicit CI-workflow opt-in",
+);
+assert.match(
+  workflow,
   /prepare:\s*name: Test and fingerprint candidate\s*needs: keychain-macos/u,
   "release preparation must depend on the exact-source macOS custody gate",
 );
@@ -315,6 +329,10 @@ for (const phrase of [
   "Require two-factor authentication and disallow tokens",
   "0.2.0",
   "0.2.1",
+  "0.2.2",
+  "failed, unpublished",
+  "c741eac50f41799664825dc14344ecd6ed46edf8",
+  "31381175287",
   "105-second",
   "verify-published",
   "publication_run_id",

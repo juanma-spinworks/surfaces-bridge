@@ -29,7 +29,7 @@ assert.match(manifest.version, /^\d+\.\d+\.\d+$/u);
 assert.equal(manifest.license, "Apache-2.0");
 assert.equal(manifest.private, undefined);
 assert.deepEqual(manifest.bin, {
-  "surfaces-bridge": "./surfaces-bridge.mjs",
+  "surfaces-bridge": "surfaces-bridge.mjs",
 });
 assert.deepEqual(
   manifest.scripts,

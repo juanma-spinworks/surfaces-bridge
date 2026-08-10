@@ -77,7 +77,7 @@ test("recognizes bounded npm E404 process output and explicit error codes", () =
         error: {
           code: "E404",
           detail: "No matching version exists.",
-          summary: "No match found for version 0.2.1",
+          summary: "No match found for version 0.2.2",
         },
       }),
     }),
@@ -134,7 +134,7 @@ test("recognizes bounded npm E404 process output and explicit error codes", () =
 });
 
 test("pins npm fetch and process boundaries inside the total elapsed budget", () => {
-  const packageSpec = "@spinworks-ai/surfaces-bridge@0.2.1";
+  const packageSpec = "@spinworks-ai/surfaces-bridge@0.2.2";
   assert.deepEqual(
     registryPropagationViewArgs(
       npmRegistryVerificationArgs(packageSpec).view,

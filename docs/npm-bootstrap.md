@@ -81,10 +81,17 @@ source commit that differs from `origin/main`, a missing or mismatched
 
 After the package exists:
 
-`0.2.1` is the first recovery candidate after the immutable `v0.2.0` bootstrap
-publication. Never move or reuse `v0.2.0`: merge the reviewed `0.2.1` source,
-create `v0.2.1` at that exact protected-main commit, and use the ordinary
-trusted-stage and verify-published sequence below. The verification read allows
+Immutable `v0.2.1` is evidence of a failed, unpublished release candidate. Keep
+that tag and source commit unchanged; never retry, republish, or allowlist
+`0.2.1`. Evidence: tag `v0.2.1` resolves to
+`c741eac50f41799664825dc14344ecd6ed46edf8`, workflow
+[run 31381175287](https://github.com/juanma-spinworks/surfaces-bridge/actions/runs/31381175287)
+ended in failure, and the public npm registry returned `E404` for exact version
+`0.2.1` on 2026-08-10. Version `0.2.2` is the next recovery candidate after the
+immutable `v0.2.0` bootstrap publication and failed `v0.2.1` candidate. Merge
+the reviewed `0.2.2` source, create `v0.2.2` at that exact protected-main
+commit, and use the ordinary trusted-stage and verify-published sequence below.
+The verification read allows
 at most seven registry reads over a total 105-second inter-read delay window,
 and retries only npm `E404` while newly published metadata propagates. npm's
 internal fetch retries are disabled; each fetch has an 8-second timeout, each
@@ -95,7 +102,7 @@ timeout, malformed metadata, fingerprint, signature, provenance, source, and
 tag failures do not retry. The verified receipt records the observed read count,
 inter-read wait, actual elapsed time, and every reviewed timeout. The release
 preflight permanently rejects bootstrap mode for
-every version other than `0.2.0`, so `0.2.1` cannot use the historical npm-token
+every version other than `0.2.0`, so `0.2.2` cannot use the historical npm-token
 path even if that workflow option is selected.
 
 1. Configure its npm trusted publisher with:

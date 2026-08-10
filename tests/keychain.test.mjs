@@ -571,7 +571,7 @@ test("connection failures expose a stable repairable stage", () => {
 test("partial success diagnostics return the stored connection recovery command", () => {
   const connectionId = "conn_partial-success";
   const recoveryCommand =
-    "npm exec --yes --package=@spinworks-ai/surfaces-bridge@0.2.1 -- surfaces-bridge context --connection conn_partial-success";
+    "npm exec --yes --package=@spinworks-ai/surfaces-bridge@0.2.2 -- surfaces-bridge context --connection conn_partial-success";
   assert.deepEqual(
     diagnosticFromError(
       new BridgeDiagnosticError({
