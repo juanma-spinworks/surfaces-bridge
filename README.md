@@ -18,7 +18,9 @@ is the instant-connection candidate. Releases use token-free trusted staging,
 human 2FA approval, and independent verification of the exact protected tag,
 tarball bytes, registry integrity, signature, provenance repository, workflow,
 and commit before Surfaces allowlists them. Registry verification tolerates
-only a bounded post-publication npm E404 propagation window; every other
+only a bounded post-publication npm E404 propagation window: npm internal fetch
+retries are disabled, each read has explicit fetch and process timeouts, and a
+successful metadata read must finish within three minutes overall. Every other
 registry or identity failure remains fail-closed. Until verification finishes,
 use only the immutable package source shown by Surfaces.
 

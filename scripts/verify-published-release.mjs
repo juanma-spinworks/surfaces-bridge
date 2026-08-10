@@ -14,7 +14,11 @@ import {
   verifyNpmProvenance,
 } from "./provenance-verifier.mjs";
 import {
+  registryPropagationViewArgs,
+  REGISTRY_PROPAGATION_FETCH_TIMEOUT_MS,
+  REGISTRY_PROPAGATION_MAX_ELAPSED_MS,
   REGISTRY_PROPAGATION_MAX_WAIT_MS,
+  REGISTRY_PROPAGATION_PROCESS_TIMEOUT_MS,
   readRegistryMetadataWithPropagation,
 } from "./registry-propagation.mjs";
 
@@ -24,6 +28,7 @@ assert.ok(manifestPath && receiptPath, "manifest and receipt paths are required"
 const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
 const packageSpec = `${manifest.package.name}@${manifest.package.version}`;
 const npmArgs = npmRegistryVerificationArgs(packageSpec);
+const propagationViewArgs = registryPropagationViewArgs(npmArgs.view);
 const viewDirectory = mkdtempSync(join(tmpdir(), "surfaces-bridge-view-"));
 let propagation;
 
@@ -31,10 +36,13 @@ try {
   propagation = await readRegistryMetadataWithPropagation({
     read() {
       return JSON.parse(
-        execFileSync("npm", npmArgs.view, {
+        execFileSync("npm", propagationViewArgs, {
           cwd: viewDirectory,
           encoding: "utf8",
+          killSignal: "SIGKILL",
+          maxBuffer: 64 * 1_024,
           stdio: ["ignore", "pipe", "pipe"],
+          timeout: REGISTRY_PROPAGATION_PROCESS_TIMEOUT_MS,
         }),
       );
     },
@@ -109,7 +117,11 @@ const receipt = {
     shasum: registryDist.shasum,
     propagation: {
       attempts: propagation.attempts,
+      elapsedMs: propagation.elapsedMs,
+      fetchTimeoutMs: REGISTRY_PROPAGATION_FETCH_TIMEOUT_MS,
+      maximumElapsedMs: REGISTRY_PROPAGATION_MAX_ELAPSED_MS,
       maximumWaitMs: REGISTRY_PROPAGATION_MAX_WAIT_MS,
+      processTimeoutMs: REGISTRY_PROPAGATION_PROCESS_TIMEOUT_MS,
       waitedMs: propagation.waitedMs,
     },
     signaturesAndProvenanceVerified: true,

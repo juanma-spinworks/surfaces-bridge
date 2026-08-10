@@ -85,11 +85,16 @@ After the package exists:
 publication. Never move or reuse `v0.2.0`: merge the reviewed `0.2.1` source,
 create `v0.2.1` at that exact protected-main commit, and use the ordinary
 trusted-stage and verify-published sequence below. The verification read allows
-at most seven registry reads over a total 105-second delay window, and retries
-only npm `E404` while newly published metadata propagates. Authentication,
-transport, malformed metadata, fingerprint, signature, provenance, source, and
-tag failures do not retry. The verified receipt records the observed read count
-and wait duration. The release preflight permanently rejects bootstrap mode for
+at most seven registry reads over a total 105-second inter-read delay window,
+and retries only npm `E404` while newly published metadata propagates. npm's
+internal fetch retries are disabled; each fetch has an 8-second timeout, each
+npm process has a 10-second hard timeout, and successful propagation must remain
+inside a three-minute total elapsed bound. Both post-publication verification
+jobs also have a 15-minute defense-in-depth timeout. Authentication, transport,
+timeout, malformed metadata, fingerprint, signature, provenance, source, and
+tag failures do not retry. The verified receipt records the observed read count,
+inter-read wait, actual elapsed time, and every reviewed timeout. The release
+preflight permanently rejects bootstrap mode for
 every version other than `0.2.0`, so `0.2.1` cannot use the historical npm-token
 path even if that workflow option is selected.
 

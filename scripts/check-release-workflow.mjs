@@ -146,7 +146,7 @@ for (const command of ["view", "install", "audit"]) {
 }
 assert.match(
   publishedVerifier,
-  /execFileSync\("npm", npmArgs\.view, \{\s*cwd: viewDirectory/u,
+  /registryPropagationViewArgs\(npmArgs\.view\)[\s\S]*execFileSync\("npm", propagationViewArgs, \{[\s\S]*killSignal: "SIGKILL"[\s\S]*maxBuffer: 64 \* 1_024[\s\S]*timeout: REGISTRY_PROPAGATION_PROCESS_TIMEOUT_MS/u,
   "npm view must run outside the source checkout as well as pinning npmjs.org",
 );
 assert.match(
@@ -164,10 +164,22 @@ assert.match(
   /REGISTRY_PROPAGATION_MAX_WAIT_MS = 105_000[\s\S]*reduce\(\(total, delay\) => total \+ delay, 0\) >[\s\S]*REGISTRY_PROPAGATION_MAX_WAIT_MS/u,
   "registry propagation overrides must preserve the aggregate 105-second bound",
 );
+for (const boundary of [
+  "REGISTRY_PROPAGATION_FETCH_TIMEOUT_MS = 8_000",
+  "REGISTRY_PROPAGATION_PROCESS_TIMEOUT_MS = 10_000",
+  "REGISTRY_PROPAGATION_MAX_ELAPSED_MS = 180_000",
+  '"--fetch-retries=0"',
+  '`--fetch-timeout=${REGISTRY_PROPAGATION_FETCH_TIMEOUT_MS}`',
+]) {
+  assert.ok(
+    registryPropagation.includes(boundary),
+    `registry propagation must preserve ${boundary}`,
+  );
+}
 assert.match(
   registryPropagation,
-  /isRegistryPropagationNotFound\(error\)[\s\S]*E404[\s\S]*if \(!isRegistryPropagationNotFound\(error\)\) throw error/u,
-  "only npm E404 propagation failures may retry",
+  /NPM_ERROR_CODE_LINE_PATTERN = \/\^npm error code[\s\S]*npmJsonErrorCode\(stdout\)[\s\S]*codes\.length > 0 && codes\.every\(\(code\) => code === "E404"\)[\s\S]*if \(!isRegistryPropagationNotFound\(error\)\) throw error/u,
+  "only authoritative npm E404 codes may retry",
 );
 assert.match(
   publishedVerifier,
@@ -222,6 +234,13 @@ assert.match(
   /verify-trusted:[\s\S]*inputs\.mode == 'verify-published'[\s\S]*verify-published-release\.mjs[\s\S]*release-receipt\.json/u,
   "trusted staging must have an executable post-approval registry verification path",
 );
+for (const job of ["publish-bootstrap", "verify-trusted"]) {
+  assert.match(
+    workflow,
+    new RegExp(`${job}:[\\s\\S]*?runs-on: ubuntu-latest[\\s\\S]*?timeout-minutes: 15`, "u"),
+    `${job} must have a defense-in-depth job timeout`,
+  );
+}
 const stageTrusted = workflow.match(
   /\n  stage-trusted:[\s\S]*?(?=\n  verify-trusted:)/u,
 )?.[0];
