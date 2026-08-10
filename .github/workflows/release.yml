@@ -132,6 +132,7 @@ jobs:
     if: inputs.mode == 'bootstrap'
     needs: prepare
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     environment:
       name: npm-production
       url: https://www.npmjs.com/package/@spinworks-ai/surfaces-bridge/v/${{ needs.prepare.outputs.version }}
@@ -268,6 +269,7 @@ jobs:
     if: inputs.mode == 'verify-published'
     needs: prepare
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       actions: read
       contents: read

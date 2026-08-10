@@ -13,20 +13,20 @@ variables.
 
 ## Status
 
-The source repository is public and licensed under Apache-2.0. Version `0.2.0`
-is the instant-connection candidate. Because npm cannot stage a brand-new
-package or configure its trusted publisher before that package exists, `0.2.0`
-becomes official only after the guarded one-use direct bootstrap publishes the
-exact protected tag and verifies its registry integrity, signature, provenance
-repository, workflow, and commit. The bootstrap credential is then revoked and
-the stage-only trusted publisher is configured. Future releases are staged
-without an npm token, inspected and approved by a maintainer with 2FA, and then
-independently verified before Surfaces allowlists them. Until the applicable
-verification finishes, use only the immutable package source shown by Surfaces.
+The source repository is public and licensed under Apache-2.0. Version `0.2.1`
+is the instant-connection candidate. Releases use token-free trusted staging,
+human 2FA approval, and independent verification of the exact protected tag,
+tarball bytes, registry integrity, signature, provenance repository, workflow,
+and commit before Surfaces allowlists them. Registry verification tolerates
+only a bounded post-publication npm E404 propagation window: npm internal fetch
+retries are disabled, each read has explicit fetch and process timeouts, and a
+successful metadata read must finish within three minutes overall. Every other
+registry or identity failure remains fail-closed. Until verification finishes,
+use only the immutable package source shown by Surfaces.
 
 ## Requirements
 
-- macOS, because version `0.2.0` stores credentials in Apple Keychain
+- macOS, because version `0.2.1` stores credentials in Apple Keychain
 - the standard macOS `/usr/bin/security` and `/usr/bin/expect` tools
 - Node.js 22.14.0 or newer
 - an installed Codex CLI or Claude Code CLI
@@ -34,12 +34,12 @@ verification finishes, use only the immutable package source shown by Surfaces.
 
 ## Connect
 
-Once `@spinworks-ai/surfaces-bridge@0.2.0` is published and allowlisted by the
+Once `@spinworks-ai/surfaces-bridge@0.2.1` is published and allowlisted by the
 Surfaces server, use the exact version shown by Surfaces:
 
 ```bash
 npm exec --yes \
-  --package=@spinworks-ai/surfaces-bridge@0.2.0 \
+  --package=@spinworks-ai/surfaces-bridge@0.2.1 \
   -- surfaces-bridge connect \
   --origin https://surfaces.spinworks.ai \
   --provider codex
@@ -93,7 +93,7 @@ For follow-up operations, reuse the same exact package prefix. A bare
 
 ```bash
 npm exec --yes \
-  --package=@spinworks-ai/surfaces-bridge@0.2.0 \
+  --package=@spinworks-ai/surfaces-bridge@0.2.1 \
   -- surfaces-bridge status \
   --connection CONNECTION_ID_FROM_CONNECT
 ```

@@ -37,7 +37,7 @@ assert.deepEqual(
     check:
       "node scripts/check-package.mjs && node scripts/check-release-workflow.mjs && npm pack --dry-run --json",
     test:
-      "node --test tests/keychain.test.mjs tests/origin-policy.test.mjs tests/provenance.test.mjs tests/tag-ruleset.test.mjs && npm run check && npm run test:clean-consumer",
+      "node --test tests/keychain.test.mjs tests/origin-policy.test.mjs tests/provenance.test.mjs tests/registry-propagation.test.mjs tests/tag-ruleset.test.mjs && npm run check && npm run test:clean-consumer",
     "test:clean-consumer":
       "node scripts/check-clean-consumer.mjs",
     "test:keychain-macos":

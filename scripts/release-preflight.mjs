@@ -40,6 +40,13 @@ assert.ok(
   ["bootstrap", "trusted-stage", "verify-published"].includes(mode),
   "invalid release mode",
 );
+if (mode === "bootstrap") {
+  assert.equal(
+    version,
+    "0.2.0",
+    "the one-use bootstrap path is closed after the first package publication",
+  );
+}
 
 const confirmationVerb =
   mode === "bootstrap"

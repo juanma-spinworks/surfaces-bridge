@@ -13,6 +13,14 @@ import {
   npmRegistryVerificationArgs,
   verifyNpmProvenance,
 } from "./provenance-verifier.mjs";
+import {
+  registryPropagationViewArgs,
+  REGISTRY_PROPAGATION_FETCH_TIMEOUT_MS,
+  REGISTRY_PROPAGATION_MAX_ELAPSED_MS,
+  REGISTRY_PROPAGATION_MAX_WAIT_MS,
+  REGISTRY_PROPAGATION_PROCESS_TIMEOUT_MS,
+  readRegistryMetadataWithPropagation,
+} from "./registry-propagation.mjs";
 
 const [manifestPath, receiptPath] = process.argv.slice(2);
 assert.ok(manifestPath && receiptPath, "manifest and receipt paths are required");
@@ -20,33 +28,30 @@ assert.ok(manifestPath && receiptPath, "manifest and receipt paths are required"
 const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
 const packageSpec = `${manifest.package.name}@${manifest.package.version}`;
 const npmArgs = npmRegistryVerificationArgs(packageSpec);
+const propagationViewArgs = registryPropagationViewArgs(npmArgs.view);
 const viewDirectory = mkdtempSync(join(tmpdir(), "surfaces-bridge-view-"));
-let registryDist;
-let lastError;
+let propagation;
 
 try {
-  for (let attempt = 1; attempt <= 10; attempt += 1) {
-    try {
-      registryDist = JSON.parse(
-        execFileSync("npm", npmArgs.view, {
+  propagation = await readRegistryMetadataWithPropagation({
+    read() {
+      return JSON.parse(
+        execFileSync("npm", propagationViewArgs, {
           cwd: viewDirectory,
           encoding: "utf8",
+          killSignal: "SIGKILL",
+          maxBuffer: 64 * 1_024,
           stdio: ["ignore", "pipe", "pipe"],
+          timeout: REGISTRY_PROPAGATION_PROCESS_TIMEOUT_MS,
         }),
       );
-      break;
-    } catch (error) {
-      lastError = error;
-      await new Promise((resolve) => setTimeout(resolve, 3_000));
-    }
-  }
+    },
+  });
 } finally {
   rmSync(viewDirectory, { recursive: true, force: true });
 }
 
-if (!registryDist) {
-  throw lastError ?? new Error("published package did not reach the registry");
-}
+const registryDist = propagation.metadata;
 
 assert.equal(
   registryDist.integrity,
@@ -110,6 +115,15 @@ const receipt = {
   registry: {
     integrity: registryDist.integrity,
     shasum: registryDist.shasum,
+    propagation: {
+      attempts: propagation.attempts,
+      elapsedMs: propagation.elapsedMs,
+      fetchTimeoutMs: REGISTRY_PROPAGATION_FETCH_TIMEOUT_MS,
+      maximumElapsedMs: REGISTRY_PROPAGATION_MAX_ELAPSED_MS,
+      maximumWaitMs: REGISTRY_PROPAGATION_MAX_WAIT_MS,
+      processTimeoutMs: REGISTRY_PROPAGATION_PROCESS_TIMEOUT_MS,
+      waitedMs: propagation.waitedMs,
+    },
     signaturesAndProvenanceVerified: true,
     verificationCommand:
       "npm audit signatures --json --include-attestations",
