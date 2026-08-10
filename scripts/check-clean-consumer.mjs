@@ -95,7 +95,7 @@ try {
   assert.equal(packedManifest.version, candidate.version);
   assert.deepEqual(
     packedManifest.bin,
-    { "surfaces-bridge": "./surfaces-bridge.mjs" },
+    { "surfaces-bridge": "surfaces-bridge.mjs" },
     "npm-normalized package manifest must retain the executable bin mapping",
   );
 

@@ -27,6 +27,8 @@ jobs:
         with:
           node-version: 22.14.0
       - run: npm run test:keychain-macos
+        env:
+          SURFACES_REAL_KEYCHAIN_TEST: "1"
       - name: Test direct and installed bridge entrypoints
         run: |
           node surfaces-bridge.mjs

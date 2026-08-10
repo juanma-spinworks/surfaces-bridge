@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
@@ -23,6 +24,34 @@ if (platform() !== "darwin") {
 const account = "conn_test-1";
 const service = "ai.spinworks.surfaces.bridge";
 const secret = "prompt-channel-sentinel";
+const realKeychainTestEnabled =
+  process.env.SURFACES_REAL_KEYCHAIN_TEST === "1" &&
+  process.env.GITHUB_ACTIONS === "true" &&
+  process.env.RUNNER_ENVIRONMENT === "github-hosted";
+
+function run(command, argumentsList, options = {}) {
+  const result = spawnSync(command, argumentsList, {
+    encoding: "utf8",
+    timeout: 15_000,
+    ...options,
+  });
+  assert.equal(
+    result.error,
+    undefined,
+    `${command} could not start: ${result.error?.message}`,
+  );
+  assert.equal(
+    result.signal,
+    null,
+    `${command} was terminated by ${result.signal}`,
+  );
+  assert.equal(
+    result.status,
+    0,
+    `${command} failed\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`,
+  );
+  return result;
+}
 
 test("actual hidden pairing prompt keeps the code out of PTY output and child process state", () => {
   const pairingCode = "SURF-HIDE-TEST";
@@ -77,6 +106,193 @@ exit [lindex $result 3]
     new RegExp(pairingCode, "u"),
   );
 });
+
+test(
+  "production prompt writer adds, finds, and deletes a credential in an isolated Apple Keychain",
+  { skip: !realKeychainTestEnabled },
+  () => {
+    const directory = mkdtempSync(
+      join(tmpdir(), "surfaces-keychain-real-"),
+    );
+    const keychainPath = join(directory, "isolated.keychain-db");
+    const realAccount = `integration_${randomUUID()}`;
+    const realService = `ai.spinworks.surfaces.bridge.test.${randomUUID()}`;
+    const realSecret = `isolated-keychain-${randomUUID()}`;
+    let originalDefault;
+    let defaultChanged = false;
+    let keychainCreated = false;
+
+    try {
+      originalDefault = JSON.parse(
+        run("/usr/bin/security", ["default-keychain", "-d", "user"])
+          .stdout.trim(),
+      );
+      run("/usr/bin/security", ["create-keychain", "-p", "", keychainPath]);
+      keychainCreated = true;
+      run("/usr/bin/security", ["unlock-keychain", "-p", "", keychainPath]);
+      run("/usr/bin/security", [
+        "default-keychain",
+        "-d",
+        "user",
+        "-s",
+        keychainPath,
+      ]);
+      defaultChanged = true;
+
+      const write = spawnSync(
+        "/usr/bin/expect",
+        ["-c", KEYCHAIN_WRITE_SCRIPT],
+        {
+          encoding: "utf8",
+          env: {
+            HOME: process.env.HOME,
+            PATH: "/usr/bin:/bin",
+          },
+          input: `${realService}\n/usr/bin/security\n1\n${realAccount}\n${realSecret}\n`,
+          timeout: 15_000,
+        },
+      );
+      assert.equal(write.error, undefined);
+      assert.equal(write.signal, null);
+      assert.equal(
+        write.status,
+        0,
+        "Expect-backed Keychain write failed without exposing its input",
+      );
+      assert.doesNotMatch(
+        `${write.stdout}\n${write.stderr}`,
+        new RegExp(realSecret, "u"),
+      );
+
+      const found = spawnSync(
+        "/usr/bin/security",
+        [
+          "find-generic-password",
+          "-a",
+          realAccount,
+          "-s",
+          realService,
+          "-w",
+          keychainPath,
+        ],
+        { encoding: "utf8", timeout: 15_000 },
+      );
+      assert.equal(found.error, undefined);
+      assert.equal(found.signal, null);
+      assert.equal(found.status, 0, "The isolated Keychain read failed.");
+      assert.equal(
+        createHash("sha256").update(found.stdout.trim()).digest("hex"),
+        createHash("sha256").update(realSecret).digest("hex"),
+      );
+      const absentFromOriginal = spawnSync(
+        "/usr/bin/security",
+        [
+          "find-generic-password",
+          "-a",
+          realAccount,
+          "-s",
+          realService,
+          originalDefault,
+        ],
+        { encoding: "utf8", timeout: 15_000 },
+      );
+      assert.equal(absentFromOriginal.error, undefined);
+      assert.equal(absentFromOriginal.signal, null);
+      assert.notEqual(absentFromOriginal.status, 0);
+      assert.doesNotMatch(
+        `${absentFromOriginal.stdout}\n${absentFromOriginal.stderr}`,
+        new RegExp(realSecret, "u"),
+      );
+
+      run("/usr/bin/security", [
+        "delete-generic-password",
+        "-a",
+        realAccount,
+        "-s",
+        realService,
+        keychainPath,
+      ]);
+      const missing = spawnSync(
+        "/usr/bin/security",
+        [
+          "find-generic-password",
+          "-a",
+          realAccount,
+          "-s",
+          realService,
+          "-w",
+          keychainPath,
+        ],
+        { encoding: "utf8", timeout: 15_000 },
+      );
+      assert.equal(missing.error, undefined);
+      assert.equal(missing.signal, null);
+      assert.notEqual(missing.status, 0);
+      assert.doesNotMatch(
+        `${missing.stdout}\n${missing.stderr}`,
+        new RegExp(realSecret, "u"),
+      );
+    } finally {
+      let cleanupFailure;
+      if (defaultChanged && originalDefault) {
+        const restored = spawnSync(
+          "/usr/bin/security",
+          ["default-keychain", "-d", "user", "-s", originalDefault],
+          { encoding: "utf8", timeout: 15_000 },
+        );
+        if (
+          restored.error !== undefined ||
+          restored.signal !== null ||
+          restored.status !== 0
+        ) {
+          cleanupFailure = new Error(
+            "The isolated Keychain test could not restore the original default Keychain.",
+          );
+        } else {
+          const readback = spawnSync(
+            "/usr/bin/security",
+            ["default-keychain", "-d", "user"],
+            { encoding: "utf8", timeout: 15_000 },
+          );
+          let restoredDefault;
+          try {
+            restoredDefault = JSON.parse(readback.stdout.trim());
+          } catch {
+            restoredDefault = undefined;
+          }
+          if (
+            readback.error !== undefined ||
+            readback.signal !== null ||
+            readback.status !== 0 ||
+            restoredDefault !== originalDefault
+          ) {
+            cleanupFailure = new Error(
+              "The isolated Keychain test could not verify restoration of the original default Keychain.",
+            );
+          }
+        }
+      }
+      if (keychainCreated) {
+        const deleted = spawnSync(
+          "/usr/bin/security",
+          ["delete-keychain", keychainPath],
+          { encoding: "utf8", timeout: 15_000 },
+        );
+        if (
+          deleted.error !== undefined ||
+          deleted.signal !== null ||
+          deleted.status !== 0
+        ) {
+          cleanupFailure ??= new Error(
+            "The isolated Keychain test could not delete its temporary Keychain.",
+          );
+        }
+      }
+      rmSync(directory, { recursive: true, force: true });
+      if (cleanupFailure) throw cleanupFailure;
+    }
+  },
+);
 
 function writeHelper(directory, name, body) {
   const helper = join(directory, name);

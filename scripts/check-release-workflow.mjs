@@ -5,6 +5,10 @@ const workflow = readFileSync(
   new URL("../.github/workflows/release.yml", import.meta.url),
   "utf8",
 );
+const ciWorkflow = readFileSync(
+  new URL("../.github/workflows/ci.yml", import.meta.url),
+  "utf8",
+);
 const preflight = readFileSync(
   new URL("./release-preflight.mjs", import.meta.url),
   "utf8",
@@ -211,6 +215,16 @@ assert.doesNotMatch(
   "structural provenance must come from npm's exact cryptographically verified audit bundle",
 );
 assert.match(workflow, /run: npm run test:keychain-macos/u);
+assert.match(
+  workflow,
+  /run: npm run test:keychain-macos\s+env:\s+SURFACES_REAL_KEYCHAIN_TEST: "1"/u,
+  "the real Keychain integration must require explicit release-workflow opt-in",
+);
+assert.match(
+  ciWorkflow,
+  /run: npm run test:keychain-macos\s+env:\s+SURFACES_REAL_KEYCHAIN_TEST: "1"/u,
+  "the real Keychain integration must require explicit CI-workflow opt-in",
+);
 assert.match(
   workflow,
   /prepare:\s*name: Test and fingerprint candidate\s*needs: keychain-macos/u,

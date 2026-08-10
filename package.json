@@ -5,7 +5,7 @@
   "type": "module",
   "license": "Apache-2.0",
   "bin": {
-    "surfaces-bridge": "./surfaces-bridge.mjs"
+    "surfaces-bridge": "surfaces-bridge.mjs"
   },
   "files": [
     "README.md",
