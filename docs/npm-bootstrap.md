@@ -81,6 +81,18 @@ source commit that differs from `origin/main`, a missing or mismatched
 
 After the package exists:
 
+`0.2.1` is the first recovery candidate after the immutable `v0.2.0` bootstrap
+publication. Never move or reuse `v0.2.0`: merge the reviewed `0.2.1` source,
+create `v0.2.1` at that exact protected-main commit, and use the ordinary
+trusted-stage and verify-published sequence below. The verification read allows
+at most seven registry reads over a total 105-second delay window, and retries
+only npm `E404` while newly published metadata propagates. Authentication,
+transport, malformed metadata, fingerprint, signature, provenance, source, and
+tag failures do not retry. The verified receipt records the observed read count
+and wait duration. The release preflight permanently rejects bootstrap mode for
+every version other than `0.2.0`, so `0.2.1` cannot use the historical npm-token
+path even if that workflow option is selected.
+
 1. Configure its npm trusted publisher with:
    - GitHub owner: `juanma-spinworks`
    - repository: `surfaces-bridge`
