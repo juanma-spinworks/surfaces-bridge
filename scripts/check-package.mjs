@@ -231,18 +231,23 @@ assert.match(
 );
 assert.match(
   source,
-  /export async function withRefreshLock[\s\S]*openSync\(lockPath, "a\+", 0o600\)[\s\S]*await acquireRefreshFileLock\(descriptor, waitMs, spawnAction\)[\s\S]*return await action\(\)[\s\S]*closeSync\(descriptor\)/u,
-  "refresh serialization must hold one descriptor through the complete refresh action",
+  /export async function withRefreshLock[\s\S]*await acquireRefreshShlock\(lockPath, waitMs, spawnAction\)[\s\S]*return await action\(\)[\s\S]*releaseRefreshShlock\(lockPath\)/u,
+  "refresh serialization must hold one owner-aware lock through the complete refresh action",
 );
 assert.match(
   source,
-  /spawnAction\(\s*"\/usr\/bin\/lockf",\s*\["-s", "-t", String\(timeoutSeconds\), "3"\],[\s\S]*stdio: \["ignore", "ignore", "ignore", descriptor\]/u,
-  "refresh serialization must use the macOS advisory lock on the inherited descriptor",
+  /spawnAction\(\s*"\/usr\/bin\/shlock",\s*\["-f", lockPath, "-p", String\(process\.pid\)\][\s\S]*refreshShlockOwnerState\(lockPath\)/u,
+  "refresh serialization must use the macOS atomic PID-aware lock helper",
+);
+assert.match(
+  source,
+  /function releaseRefreshShlock[\s\S]*owner !== String\(process\.pid\)[\s\S]*unlinkSync\(lockPath\)/u,
+  "refresh lock release must remove only the current process owner",
 );
 assert.doesNotMatch(
   source,
-  /unlinkSync|REFRESH_LOCK_STALE_MS|staleMs/u,
-  "refresh locking must not reclaim or unlink advisory locks by pathname age",
+  /REFRESH_LOCK_STALE_MS|staleMs|statSync\(lockPath\)/u,
+  "refresh locking must never reclaim a live owner based on pathname age",
 );
 assert.match(
   source,

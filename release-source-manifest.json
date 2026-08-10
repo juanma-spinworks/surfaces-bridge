@@ -6,7 +6,7 @@
   },
   "files": {
     "surfaces-bridge.mjs": {
-      "sha256": "173cdf03f3e70d35b182e773c82ab2243e11158bafbfe57dcc95f1dff8577dc1"
+      "sha256": "5c3042ca83eed23cfc4283256a89605526645cc6b7fb1d9aa370cf334e44edfd"
     },
     "origin-policy.mjs": {
       "sha256": "a877f1bfb6a27e3732bebc5b8a6f840324c12d3eec1e986e90a4f3e4b05a219a"

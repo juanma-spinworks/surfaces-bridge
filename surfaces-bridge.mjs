@@ -9,13 +9,12 @@ import {
 import { execFileSync, spawn } from "node:child_process";
 import {
   chmodSync,
-  closeSync,
   existsSync,
   mkdirSync,
-  openSync,
   readFileSync,
   readdirSync,
   realpathSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { homedir, platform } from "node:os";
@@ -41,6 +40,7 @@ const MAX_PAIRING_CODE_INPUT_BYTES = 64;
 const MAX_JSON_RESPONSE_BYTES = 1_048_576;
 const NETWORK_TIMEOUT_MS = 20_000;
 const REFRESH_LOCK_WAIT_MS = 45_000;
+const REFRESH_LOCK_POLL_MS = 100;
 const VERSION_PATTERN = /\b\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?\b/u;
 const OS_VERSION_PATTERN = /\b\d+\.\d+(?:\.\d+)?(?:[-+][0-9A-Za-z.-]+)?\b/u;
 const MINIMUM_NODE_VERSION = Object.freeze([22, 14, 0]);
@@ -1062,33 +1062,44 @@ export async function withRefreshLock(connectionId, action, options = {}) {
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   chmodSync(directory, 0o700);
   const lockPath = join(directory, `${connectionId}.refresh.lock`);
-  const descriptor = openSync(lockPath, "a+", 0o600);
-  chmodSync(lockPath, 0o600);
 
+  await acquireRefreshShlock(lockPath, waitMs, spawnAction);
   try {
-    await acquireRefreshFileLock(descriptor, waitMs, spawnAction);
     return await action();
   } finally {
-    closeSync(descriptor);
+    releaseRefreshShlock(lockPath);
   }
 }
 
-function acquireRefreshFileLock(descriptor, waitMs, spawnAction) {
-  const timeoutSeconds = Math.max(1, Math.ceil(waitMs / 1_000));
-  let child;
-  try {
-    child = spawnAction(
-      "/usr/bin/lockf",
-      ["-s", "-t", String(timeoutSeconds), "3"],
-      {
-        env: { PATH: "/usr/bin:/bin" },
-        stdio: ["ignore", "ignore", "ignore", descriptor],
-      },
+async function acquireRefreshShlock(lockPath, waitMs, spawnAction) {
+  const deadline = Date.now() + waitMs;
+  while (true) {
+    if (await attemptRefreshShlock(lockPath, spawnAction)) return;
+    const ownerState = refreshShlockOwnerState(lockPath);
+    if (ownerState === "invalid") throw refreshLockUnavailableError();
+    if (Date.now() >= deadline) throw refreshLockTimeoutError();
+    await new Promise((resolve) =>
+      setTimeout(resolve, Math.min(REFRESH_LOCK_POLL_MS, deadline - Date.now())),
     );
-  } catch {
-    throw refreshLockUnavailableError();
   }
+}
+
+function attemptRefreshShlock(lockPath, spawnAction) {
   return new Promise((resolve, reject) => {
+    let child;
+    try {
+      child = spawnAction(
+        "/usr/bin/shlock",
+        ["-f", lockPath, "-p", String(process.pid)],
+        {
+          env: { PATH: "/usr/bin:/bin" },
+          stdio: ["ignore", "ignore", "ignore"],
+        },
+      );
+    } catch {
+      reject(refreshLockUnavailableError());
+      return;
+    }
     let settled = false;
     const finish = (callback) => {
       if (settled) return;
@@ -1100,18 +1111,51 @@ function acquireRefreshFileLock(descriptor, waitMs, spawnAction) {
     });
     child.once("exit", (code, signal) => {
       finish(() => {
-        if (code === 0 && signal === null) {
-          resolve();
+        if (signal !== null) {
+          reject(refreshLockUnavailableError());
           return;
         }
-        if (code === 75 && signal === null) {
-          reject(refreshLockTimeoutError());
-          return;
-        }
-        reject(refreshLockUnavailableError());
+        resolve(code === 0);
       });
     });
   });
+}
+
+function refreshShlockOwnerState(lockPath) {
+  let value;
+  try {
+    value = readFileSync(lockPath, "utf8").trim();
+  } catch {
+    return "stale";
+  }
+  if (!/^[1-9][0-9]*$/u.test(value)) return "invalid";
+  const ownerPid = Number(value);
+  if (!Number.isSafeInteger(ownerPid)) return "invalid";
+  try {
+    process.kill(ownerPid, 0);
+    return "held";
+  } catch (error) {
+    if (error?.code === "EPERM") return "held";
+    if (error?.code === "ESRCH") return "stale";
+    return "invalid";
+  }
+}
+
+function releaseRefreshShlock(lockPath) {
+  let owner;
+  try {
+    owner = readFileSync(lockPath, "utf8").trim();
+  } catch {
+    throw refreshLockUnavailableError();
+  }
+  if (owner !== String(process.pid)) {
+    throw refreshLockUnavailableError();
+  }
+  try {
+    unlinkSync(lockPath);
+  } catch {
+    throw refreshLockUnavailableError();
+  }
 }
 
 function refreshLockTimeoutError() {
@@ -1129,7 +1173,7 @@ function refreshLockUnavailableError() {
     stage: "credential_refresh",
     message: "The Mac could not acquire the Surfaces refresh lock.",
     repair:
-      "Confirm /usr/bin/lockf is available and local configuration storage is writable, then retry once.",
+      "Confirm /usr/bin/shlock is available and local configuration storage is writable, then retry once.",
   });
 }
 
