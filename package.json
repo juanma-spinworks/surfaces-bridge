@@ -1,6 +1,6 @@
 {
   "name": "@spinworks-ai/surfaces-bridge",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Reference bridge for connecting a local agent session to SpinWorks Surfaces.",
   "type": "module",
   "license": "Apache-2.0",

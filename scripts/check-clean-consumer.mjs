@@ -63,7 +63,7 @@ try {
   assert.equal(packResult.length, 1);
   const candidate = packResult[0];
   assert.equal(candidate.name, "@spinworks-ai/surfaces-bridge");
-  assert.equal(candidate.version, "0.2.1");
+  assert.equal(candidate.version, "0.2.2");
   assert.deepEqual(
     candidate.files.map(({ path }) => path).sort(),
     [
@@ -87,6 +87,16 @@ try {
     candidate.shasum,
     createHash("sha1").update(tarball).digest("hex"),
     "npm pack shasum must match the exact consumer tarball",
+  );
+  const packedManifest = JSON.parse(
+    run("tar", ["-xOf", tarballPath, "package/package.json"]).stdout,
+  );
+  assert.equal(packedManifest.name, candidate.name);
+  assert.equal(packedManifest.version, candidate.version);
+  assert.deepEqual(
+    packedManifest.bin,
+    { "surfaces-bridge": "./surfaces-bridge.mjs" },
+    "npm-normalized package manifest must retain the executable bin mapping",
   );
 
   const consumer = run(
