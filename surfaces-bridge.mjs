@@ -6,10 +6,13 @@ import {
   randomUUID,
   sign,
 } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import {
+  chmodSync,
+  closeSync,
   existsSync,
   mkdirSync,
+  openSync,
   readFileSync,
   readdirSync,
   realpathSync,
@@ -26,7 +29,7 @@ import { resolveSurfaceOrigin } from "./origin-policy.mjs";
 const PROTOCOL_VERSION = "surfaces.coms.v1";
 const BRIDGE_KIND = "surfaces-bridge";
 const BRIDGE_PACKAGE_NAME = "@spinworks-ai/surfaces-bridge";
-const BRIDGE_VERSION = "0.2.2";
+const BRIDGE_VERSION = "0.2.3";
 const KEYCHAIN_SERVICE = "ai.spinworks.surfaces.bridge";
 const KEYCHAIN_CHUNK_LENGTH = 96;
 const KEYCHAIN_MANIFEST_PATTERN =
@@ -35,6 +38,9 @@ const MAX_KEYCHAIN_CHUNKS = 64;
 const CONNECTION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u;
 const PAIRING_CODE_PATTERN = /^SURF-[A-Z0-9]{4}-[A-Z0-9]{4}$/u;
 const MAX_PAIRING_CODE_INPUT_BYTES = 64;
+const MAX_JSON_RESPONSE_BYTES = 1_048_576;
+const NETWORK_TIMEOUT_MS = 20_000;
+const REFRESH_LOCK_WAIT_MS = 45_000;
 const VERSION_PATTERN = /\b\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?\b/u;
 const OS_VERSION_PATTERN = /\b\d+\.\d+(?:\.\d+)?(?:[-+][0-9A-Za-z.-]+)?\b/u;
 const MINIMUM_NODE_VERSION = Object.freeze([22, 14, 0]);
@@ -115,6 +121,12 @@ const METADATA_DIRECTORY = join(
   ".config",
   "surfaces",
   "connections",
+);
+const REFRESH_LOCK_DIRECTORY = join(
+  homedir(),
+  ".config",
+  "surfaces",
+  "locks",
 );
 
 async function runCli(values) {
@@ -382,7 +394,11 @@ async function diagnose(args) {
   });
 }
 
-async function reportConnectionFailure(attempt, diagnostic) {
+export async function reportConnectionFailure(
+  attempt,
+  diagnostic,
+  fetchAction = fetch,
+) {
   if (
     !isConnectionFailure(diagnostic.stage, diagnostic.code) ||
     typeof attempt.origin !== "string" ||
@@ -393,7 +409,7 @@ async function reportConnectionFailure(attempt, diagnostic) {
   const origin = resolveSurfaceOrigin(attempt.origin, {
     allowLocal: attempt.allowLocalOrigin === true,
   });
-  await fetch(`${origin}/api/agent/connect/attempt`, {
+  await fetchAction(`${origin}/api/agent/connect/attempt`, {
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -403,6 +419,7 @@ async function reportConnectionFailure(attempt, diagnostic) {
       failureStage: diagnostic.stage,
       failureCode: diagnostic.code,
     }),
+    redirect: "error",
     signal: AbortSignal.timeout(3_000),
   });
 }
@@ -900,45 +917,220 @@ async function signedFetch(credential, method, path, payload) {
   }
 }
 
-async function refreshCredential(credential) {
-  if (!credential.refreshToken) {
-    throw new Error("This connection has no renewable session. Pair again.");
-  }
-  if (credential.refreshTokenExpiresAt <= Date.now()) {
-    throw new Error("The refresh family expired. Pair again.");
-  }
-  const refreshRequestId =
-    credential.pendingRefreshRequestId ?? `refresh:${randomUUID()}`;
-  if (!credential.pendingRefreshRequestId) {
-    credential.pendingRefreshRequestId = refreshRequestId;
-    saveCredential(credential.connectionId, credential);
-  }
-  const payload = { refreshRequestId };
-  const response = await performSignedFetch(
-    credential,
-    "POST",
-    "/api/agent/refresh",
-    payload,
-    credential.refreshToken,
-    refreshRequestId,
+export async function refreshCredential(credential, actions = {}) {
+  const connectionId = assertConnectionId(credential.connectionId);
+  const startingSession = sessionFingerprint(credential);
+  const loadCredentialAction = actions.loadCredential ?? loadCredential;
+  const saveCredentialAction = actions.saveCredential ?? saveCredential;
+  const readMetadataAction = actions.readMetadata ?? readMetadata;
+  const saveMetadataAction = actions.saveMetadata ?? saveMetadata;
+  const performSignedFetchAction =
+    actions.performSignedFetch ?? performSignedFetch;
+  const withRefreshLockAction = actions.withRefreshLock ?? withRefreshLock;
+
+  return withRefreshLockAction(
+    connectionId,
+    async () => {
+      const latest = await loadCredentialAction(connectionId);
+      if (!latest || latest.connectionId !== connectionId) {
+        throw new Error(
+          `No Keychain credential was found for ${connectionId}. Pair again.`,
+        );
+      }
+      replaceCredential(credential, latest);
+
+      if (sessionChanged(startingSession, credential)) {
+        return sessionFromCredential(credential, {
+          deduplicatedLocalRefresh: true,
+        });
+      }
+      if (!credential.refreshToken) {
+        throw new Error("This connection has no renewable session. Pair again.");
+      }
+      if (credential.refreshTokenExpiresAt <= Date.now()) {
+        throw new Error("The refresh family expired. Pair again.");
+      }
+
+      const refreshRequestId =
+        credential.pendingRefreshRequestId ?? `refresh:${randomUUID()}`;
+      if (!credential.pendingRefreshRequestId) {
+        credential.pendingRefreshRequestId = refreshRequestId;
+        await saveCredentialAction(connectionId, credential);
+      }
+      const response = await performSignedFetchAction(
+        credential,
+        "POST",
+        "/api/agent/refresh",
+        { refreshRequestId },
+        credential.refreshToken,
+        refreshRequestId,
+      );
+      const session = response.session;
+      if (!session?.accessToken || !session?.refreshToken) {
+        throw new Error("The Surface returned an invalid refreshed session.");
+      }
+      credential.accessToken = session.accessToken;
+      credential.tokenExpiresAt = session.tokenExpiresAt;
+      credential.refreshToken = session.refreshToken;
+      credential.refreshTokenExpiresAt = session.refreshTokenExpiresAt;
+      delete credential.pendingRefreshRequestId;
+      const refreshedAt = new Date().toISOString();
+      let priorMetadata = credential.metadata;
+      if (!priorMetadata) {
+        try {
+          priorMetadata = await readMetadataAction(connectionId);
+        } catch {
+          priorMetadata = {
+            connectionId,
+            origin: credential.origin,
+          };
+        }
+      }
+      const refreshedMetadata = {
+        ...priorMetadata,
+        connectionId,
+        origin: credential.origin,
+        tokenExpiresAt: session.tokenExpiresAt,
+        refreshTokenExpiresAt: session.refreshTokenExpiresAt,
+        refreshedAt,
+      };
+      credential.metadata = refreshedMetadata;
+      await saveCredentialAction(connectionId, credential);
+      try {
+        await saveMetadataAction(refreshedMetadata);
+      } catch {
+        throw new BridgeDiagnosticError({
+          code: "credential_store_failed",
+          stage: "credential_store",
+          message:
+            "The refreshed credential is safe in Keychain, but its local metadata file was not updated.",
+          repair:
+            "Run the recovery command with this connection ID to rebuild local metadata from Keychain.",
+          ...credentialRecoveryFor(connectionId),
+        });
+      }
+      return session;
+    },
+    actions.lockOptions,
   );
-  const session = response.session;
-  if (!session?.accessToken || !session?.refreshToken) {
-    throw new Error("The Surface returned an invalid refreshed session.");
+}
+
+function sessionFingerprint(credential) {
+  return {
+    accessToken: credential.accessToken,
+    refreshToken: credential.refreshToken,
+    tokenExpiresAt: credential.tokenExpiresAt,
+    pendingRefreshRequestId: credential.pendingRefreshRequestId,
+  };
+}
+
+function sessionChanged(before, credential) {
+  return (
+    before.accessToken !== credential.accessToken ||
+    before.refreshToken !== credential.refreshToken ||
+    before.tokenExpiresAt !== credential.tokenExpiresAt ||
+    (before.pendingRefreshRequestId &&
+      !credential.pendingRefreshRequestId)
+  );
+}
+
+function sessionFromCredential(credential, extra = {}) {
+  return {
+    accessToken: credential.accessToken,
+    tokenExpiresAt: credential.tokenExpiresAt,
+    refreshToken: credential.refreshToken,
+    refreshTokenExpiresAt: credential.refreshTokenExpiresAt,
+    recovered: false,
+    ...extra,
+  };
+}
+
+function replaceCredential(target, source) {
+  if (target === source) return;
+  for (const key of Object.keys(target)) delete target[key];
+  Object.assign(target, source);
+}
+
+export async function withRefreshLock(connectionId, action, options = {}) {
+  assertConnectionId(connectionId);
+  const directory = options.directory ?? REFRESH_LOCK_DIRECTORY;
+  const waitMs = options.waitMs ?? REFRESH_LOCK_WAIT_MS;
+  const spawnAction = options.spawn ?? spawn;
+  if (!Number.isSafeInteger(waitMs) || waitMs < 1) {
+    throw new Error("The refresh-lock wait policy is invalid.");
   }
-  credential.accessToken = session.accessToken;
-  credential.tokenExpiresAt = session.tokenExpiresAt;
-  credential.refreshToken = session.refreshToken;
-  credential.refreshTokenExpiresAt = session.refreshTokenExpiresAt;
-  delete credential.pendingRefreshRequestId;
-  saveCredential(credential.connectionId, credential);
-  saveMetadata({
-    ...readMetadata(credential.connectionId),
-    tokenExpiresAt: session.tokenExpiresAt,
-    refreshTokenExpiresAt: session.refreshTokenExpiresAt,
-    refreshedAt: new Date().toISOString(),
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  chmodSync(directory, 0o700);
+  const lockPath = join(directory, `${connectionId}.refresh.lock`);
+  const descriptor = openSync(lockPath, "a+", 0o600);
+  chmodSync(lockPath, 0o600);
+
+  try {
+    await acquireRefreshFileLock(descriptor, waitMs, spawnAction);
+    return await action();
+  } finally {
+    closeSync(descriptor);
+  }
+}
+
+function acquireRefreshFileLock(descriptor, waitMs, spawnAction) {
+  const timeoutSeconds = Math.max(1, Math.ceil(waitMs / 1_000));
+  let child;
+  try {
+    child = spawnAction(
+      "/usr/bin/lockf",
+      ["-s", "-t", String(timeoutSeconds), "3"],
+      {
+        env: { PATH: "/usr/bin:/bin" },
+        stdio: ["ignore", "ignore", "ignore", descriptor],
+      },
+    );
+  } catch {
+    throw refreshLockUnavailableError();
+  }
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (callback) => {
+      if (settled) return;
+      settled = true;
+      callback();
+    };
+    child.once("error", () => {
+      finish(() => reject(refreshLockUnavailableError()));
+    });
+    child.once("exit", (code, signal) => {
+      finish(() => {
+        if (code === 0 && signal === null) {
+          resolve();
+          return;
+        }
+        if (code === 75 && signal === null) {
+          reject(refreshLockTimeoutError());
+          return;
+        }
+        reject(refreshLockUnavailableError());
+      });
+    });
   });
-  return session;
+}
+
+function refreshLockTimeoutError() {
+  return new BridgeDiagnosticError({
+    code: "refresh_lock_timeout",
+    stage: "credential_refresh",
+    message: "Another Surfaces command is still refreshing this connection.",
+    repair: "Wait for the other command to finish, then retry this command once.",
+  });
+}
+
+function refreshLockUnavailableError() {
+  return new BridgeDiagnosticError({
+    code: "refresh_lock_unavailable",
+    stage: "credential_refresh",
+    message: "The Mac could not acquire the Surfaces refresh lock.",
+    repair:
+      "Confirm /usr/bin/lockf is available and local configuration storage is writable, then retry once.",
+  });
 }
 
 async function performSignedFetch(
@@ -982,20 +1174,95 @@ async function performSignedFetch(
   });
 }
 
-async function jsonFetch(url, init) {
-  const response = await fetch(url, {
-    ...init,
-    headers: {
-      "content-type": "application/json",
-      ...(init.headers ?? {}),
-    },
-  });
-  const text = await response.text();
+export async function jsonFetch(url, init, controls = {}) {
+  const fetchAction = controls.fetch ?? fetch;
+  const timeoutMs = controls.timeoutMs ?? NETWORK_TIMEOUT_MS;
+  const maxResponseBytes =
+    controls.maxResponseBytes ?? MAX_JSON_RESPONSE_BYTES;
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1) {
+    throw new Error("The network-timeout policy is invalid.");
+  }
+  const timeoutController = new AbortController();
+  const timeout = setTimeout(() => {
+    timeoutController.abort(new Error("Surfaces request deadline exceeded."));
+  }, timeoutMs);
+  const signal = init.signal
+    ? AbortSignal.any([init.signal, timeoutController.signal])
+    : timeoutController.signal;
+  try {
+    return await jsonFetchWithSignal(url, init, {
+      fetchAction,
+      maxResponseBytes,
+      signal,
+    });
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function jsonFetchWithSignal(
+  url,
+  init,
+  { fetchAction, maxResponseBytes, signal },
+) {
+  let response;
+  try {
+    response = await fetchAction(url, {
+      ...init,
+      headers: {
+        "content-type": "application/json",
+        ...(init.headers ?? {}),
+      },
+      redirect: "error",
+      signal,
+    });
+  } catch (error) {
+    if (signal.aborted) {
+      throw new BridgeDiagnosticError({
+        code: "network_timeout",
+        stage: "network",
+        message: "The Surface request timed out.",
+        repair: "Check the network connection and retry this command once.",
+      });
+    }
+    throw new BridgeDiagnosticError({
+      code: "network_unavailable",
+      stage: "network",
+      message: "The Surface could not be reached.",
+      repair: "Check the network connection and retry this command once.",
+    });
+  }
+  let text;
+  try {
+    text = await readBoundedResponseText(response, maxResponseBytes);
+  } catch (error) {
+    if (error instanceof BridgeDiagnosticError) throw error;
+    if (signal.aborted) {
+      throw new BridgeDiagnosticError({
+        code: "network_timeout",
+        stage: "network",
+        message: "The Surface request timed out.",
+        repair: "Check the network connection and retry this command once.",
+      });
+    }
+    throw new BridgeDiagnosticError({
+      code: "network_unavailable",
+      stage: "network",
+      message: "The Surface response could not be read.",
+      repair: "Check the network connection and retry this command once.",
+    });
+  }
   let payload;
   try {
     payload = JSON.parse(text);
   } catch {
-    throw new Error(`The Surface returned HTTP ${response.status}.`);
+    throw new BridgeDiagnosticError({
+      code: "invalid_response",
+      stage: "network",
+      message: `The Surface returned HTTP ${response.status} without valid JSON.`,
+      repair: "Retry once. If it repeats, report this diagnostic to SpinWorks.",
+      status: response.status,
+    });
   }
   if (!response.ok) {
     const message =
@@ -1020,6 +1287,51 @@ async function jsonFetch(url, init) {
     throw responseError;
   }
   return payload;
+}
+
+async function readBoundedResponseText(response, maxResponseBytes) {
+  if (
+    !Number.isSafeInteger(maxResponseBytes) ||
+    maxResponseBytes < 1
+  ) {
+    throw new Error("The response-size policy is invalid.");
+  }
+  const contentLength = Number(response.headers.get("content-length"));
+  if (Number.isFinite(contentLength) && contentLength > maxResponseBytes) {
+    if (response.body) {
+      await response.body.cancel().catch(() => undefined);
+    }
+    throw responseTooLargeError();
+  }
+  if (!response.body) return "";
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let byteCount = 0;
+  let text = "";
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      byteCount += value.byteLength;
+      if (byteCount > maxResponseBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw responseTooLargeError();
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+    return text + decoder.decode();
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+function responseTooLargeError() {
+  return new BridgeDiagnosticError({
+    code: "response_too_large",
+    stage: "network",
+    message: "The Surface response exceeded the bridge safety limit.",
+    repair: "Retry once. If it repeats, report this diagnostic to SpinWorks.",
+  });
 }
 
 export function saveCredential(

@@ -13,6 +13,9 @@ import { spawnSync } from "node:child_process";
 
 const repositoryRoot = resolve(import.meta.dirname, "..");
 const bridgeDirectory = repositoryRoot;
+const packageManifest = JSON.parse(
+  readFileSync(join(repositoryRoot, "package.json"), "utf8"),
+);
 const consumerRoot = mkdtempSync(
   join(tmpdir(), "surfaces-bridge-clean-consumer-"),
 );
@@ -63,7 +66,7 @@ try {
   assert.equal(packResult.length, 1);
   const candidate = packResult[0];
   assert.equal(candidate.name, "@spinworks-ai/surfaces-bridge");
-  assert.equal(candidate.version, "0.2.2");
+  assert.equal(candidate.version, packageManifest.version);
   assert.deepEqual(
     candidate.files.map(({ path }) => path).sort(),
     [

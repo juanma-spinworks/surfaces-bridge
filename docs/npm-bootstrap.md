@@ -87,10 +87,17 @@ that tag and source commit unchanged; never retry, republish, or allowlist
 `c741eac50f41799664825dc14344ecd6ed46edf8`, workflow
 [run 31381175287](https://github.com/juanma-spinworks/surfaces-bridge/actions/runs/31381175287)
 ended in failure, and the public npm registry returned `E404` for exact version
-`0.2.1` on 2026-08-10. Version `0.2.2` is the next recovery candidate after the
-immutable `v0.2.0` bootstrap publication and failed `v0.2.1` candidate. Merge
-the reviewed `0.2.2` source, create `v0.2.2` at that exact protected-main
-commit, and use the ordinary trusted-stage and verify-published sequence below.
+`0.2.1` on 2026-08-10. Version `0.2.2` then completed the token-free
+trusted-stage and verify-published sequence from protected commit
+`fdb56921f64d33bb00a817734da97f3f53817862`: workflow runs
+[31407783194](https://github.com/juanma-spinworks/surfaces-bridge/actions/runs/31407783194)
+and
+[31408112446](https://github.com/juanma-spinworks/surfaces-bridge/actions/runs/31408112446)
+staged, human-approved, and independently verified the live npm artifact.
+Version `0.2.3` is the next ordinary trusted-publisher candidate; it adds
+cross-process refresh serialization and bounded network reads. Merge the
+reviewed `0.2.3` source, create `v0.2.3` at that exact protected-main commit,
+and use the same trusted-stage and verify-published sequence below.
 The verification read allows
 at most seven registry reads over a total 105-second inter-read delay window,
 and retries only npm `E404` while newly published metadata propagates. npm's
@@ -102,7 +109,7 @@ timeout, malformed metadata, fingerprint, signature, provenance, source, and
 tag failures do not retry. The verified receipt records the observed read count,
 inter-read wait, actual elapsed time, and every reviewed timeout. The release
 preflight permanently rejects bootstrap mode for
-every version other than `0.2.0`, so `0.2.2` cannot use the historical npm-token
+every version other than `0.2.0`, so `0.2.3` cannot use the historical npm-token
 path even if that workflow option is selected.
 
 1. Configure its npm trusted publisher with:

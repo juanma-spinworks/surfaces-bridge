@@ -41,7 +41,7 @@ assert.deepEqual(
     "test:clean-consumer":
       "node scripts/check-clean-consumer.mjs",
     "test:keychain-macos":
-      "node --test tests/keychain-macos.test.mjs",
+      "node --test tests/keychain.test.mjs tests/keychain-macos.test.mjs",
     "test:registry-signatures":
       "npm exec --yes --registry=https://registry.npmjs.org --package=npm@11.15.0 -- node scripts/check-registry-signatures.mjs",
   },
@@ -223,6 +223,51 @@ assert.match(
   source,
   /assertSupportedNodeVersion\(nodeVersion\)/u,
   "the executable must enforce the documented Node.js runtime floor",
+);
+assert.match(
+  source,
+  /export async function refreshCredential\(credential, actions = \{\}\)[\s\S]*withRefreshLockAction\([\s\S]*loadCredentialAction\(connectionId\)[\s\S]*sessionChanged\(startingSession, credential\)/u,
+  "refresh must own the per-connection lock before reloading and rotating credentials",
+);
+assert.match(
+  source,
+  /export async function withRefreshLock[\s\S]*openSync\(lockPath, "a\+", 0o600\)[\s\S]*await acquireRefreshFileLock\(descriptor, waitMs, spawnAction\)[\s\S]*return await action\(\)[\s\S]*closeSync\(descriptor\)/u,
+  "refresh serialization must hold one descriptor through the complete refresh action",
+);
+assert.match(
+  source,
+  /spawnAction\(\s*"\/usr\/bin\/lockf",\s*\["-s", "-t", String\(timeoutSeconds\), "3"\],[\s\S]*stdio: \["ignore", "ignore", "ignore", descriptor\]/u,
+  "refresh serialization must use the macOS advisory lock on the inherited descriptor",
+);
+assert.doesNotMatch(
+  source,
+  /unlinkSync|REFRESH_LOCK_STALE_MS|staleMs/u,
+  "refresh locking must not reclaim or unlink advisory locks by pathname age",
+);
+assert.match(
+  source,
+  /MAX_JSON_RESPONSE_BYTES = 1_048_576[\s\S]*NETWORK_TIMEOUT_MS = 20_000[\s\S]*AbortController[\s\S]*readBoundedResponseText\(response, maxResponseBytes\)/u,
+  "network calls must have a fixed deadline and bounded JSON response reader",
+);
+assert.match(
+  source,
+  /code: "network_timeout"[\s\S]*code: "response_too_large"/u,
+  "network bounds must return stable repairable diagnostics",
+);
+assert.match(
+  source,
+  /contentLength > maxResponseBytes[\s\S]*await response\.body\.cancel\(\)[\s\S]*throw responseTooLargeError\(\)/u,
+  "declared oversized responses must cancel their bodies before returning",
+);
+assert.match(
+  source,
+  /export async function reportConnectionFailure[\s\S]*\/api\/agent\/connect\/attempt[\s\S]*redirect: "error"/u,
+  "failure reporting must refuse redirects while carrying a pairing code",
+);
+assert.match(
+  source,
+  /credential\.metadata = refreshedMetadata;[\s\S]*await saveCredentialAction\(connectionId, credential\);[\s\S]*await saveMetadataAction\(refreshedMetadata\);[\s\S]*code: "credential_store_failed"[\s\S]*credentialRecoveryFor\(connectionId\)/u,
+  "refresh must preserve the rotated credential before returning metadata recovery guidance",
 );
 assert.ok(
   source.indexOf("export class BridgeDiagnosticError") <

@@ -1,7 +1,17 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { createServer } from "node:http";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { platform, tmpdir } from "node:os";
+import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 
 import {
@@ -13,12 +23,16 @@ import {
   diagnosticFromError,
   encodeCredentialForKeychain,
   isConnectionFailure,
+  jsonFetch,
   loadCredential,
   loadRecoverableCredential,
   persistConnectionCredential,
   readPairingCode,
   recoverCredentialOrRequireRevocation,
+  refreshCredential,
+  reportConnectionFailure,
   saveCredential,
+  withRefreshLock,
 } from "../surfaces-bridge.mjs";
 
 const credential = {
@@ -28,6 +42,55 @@ const credential = {
   refreshToken: "refresh-token-sentinel",
   origin: "https://surfaces.spinworks.ai",
 };
+
+function createTestMutex() {
+  let tail = Promise.resolve();
+  return async (_connectionId, action) => {
+    const previous = tail;
+    let release;
+    tail = new Promise((resolve) => {
+      release = resolve;
+    });
+    await previous;
+    try {
+      return await action();
+    } finally {
+      release();
+    }
+  };
+}
+
+async function waitForCondition(predicate, timeoutMs = 5_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error("Timed out waiting for the test condition.");
+}
+
+function spawnTestChild(source, environment) {
+  const child = spawn(process.execPath, ["--input-type=module", "-e", source], {
+    env: { ...process.env, ...environment },
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  let stderr = "";
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (chunk) => {
+    stderr += chunk;
+  });
+  const completion = new Promise((resolve, reject) => {
+    child.once("error", reject);
+    child.once("exit", (code, signal) => {
+      if (code === 0 && signal === null) {
+        resolve();
+        return;
+      }
+      reject(new Error(`test child failed (${code}/${signal}): ${stderr}`));
+    });
+  });
+  return { child, completion };
+}
 
 test("Keychain write keeps long-lived credentials out of argv and env", () => {
   let invocation;
@@ -548,6 +611,423 @@ test("runtime enforcement rejects Node versions below 22.14.0", () => {
   assert.equal(invoked, false);
 });
 
+test("concurrent refreshes serialize and reuse the session rotated by the winner", async () => {
+  const initial = {
+    accessToken: "access-before",
+    connectionId: "conn_concurrent-refresh",
+    origin: "https://surfaces.spinworks.ai",
+    privateKeyPem: "private-key-sentinel",
+    refreshToken: "refresh-before",
+    refreshTokenExpiresAt: Date.now() + 3_600_000,
+    tokenExpiresAt: Date.now() - 1,
+  };
+  let stored = structuredClone(initial);
+  let refreshCalls = 0;
+  const actions = {
+    loadCredential() {
+      return structuredClone(stored);
+    },
+    saveCredential(_connectionId, value) {
+      stored = structuredClone(value);
+    },
+    readMetadata() {
+      return {
+        connectionId: initial.connectionId,
+        origin: initial.origin,
+      };
+    },
+    saveMetadata() {},
+    async performSignedFetch(
+      _credential,
+      _method,
+      _path,
+      payload,
+      authorizationToken,
+      requestId,
+    ) {
+      refreshCalls += 1;
+      assert.equal(authorizationToken, "refresh-before");
+      assert.equal(payload.refreshRequestId, requestId);
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      return {
+        session: {
+          accessToken: "access-after",
+          refreshToken: "refresh-after",
+          refreshTokenExpiresAt: Date.now() + 7_200_000,
+          tokenExpiresAt: Date.now() + 300_000,
+          recovered: false,
+        },
+      };
+    },
+    withRefreshLock: createTestMutex(),
+  };
+  const first = structuredClone(initial);
+  const second = structuredClone(initial);
+
+  const sessions = await Promise.all([
+    refreshCredential(first, actions),
+    refreshCredential(second, actions),
+  ]);
+  assert.equal(refreshCalls, 1);
+  assert.equal(first.accessToken, "access-after");
+  assert.equal(second.accessToken, "access-after");
+  assert.equal(first.refreshToken, "refresh-after");
+  assert.equal(second.refreshToken, "refresh-after");
+  assert.equal(
+    sessions.filter((session) => session.deduplicatedLocalRefresh).length,
+    1,
+  );
+  assert.equal(stored.pendingRefreshRequestId, undefined);
+});
+
+test("a pending refresh request replays its exact id after an interrupted attempt", async () => {
+  const pendingRequestId = "refresh:pending-request-replay";
+  const initial = {
+    accessToken: "access-before",
+    connectionId: "conn_pending-refresh",
+    origin: "https://surfaces.spinworks.ai",
+    privateKeyPem: "private-key-sentinel",
+    refreshToken: "refresh-before",
+    refreshTokenExpiresAt: Date.now() + 3_600_000,
+    tokenExpiresAt: Date.now() - 1,
+    pendingRefreshRequestId: pendingRequestId,
+  };
+  let stored = structuredClone(initial);
+  let requestCount = 0;
+  const session = await refreshCredential(structuredClone(initial), {
+    loadCredential() {
+      return structuredClone(stored);
+    },
+    saveCredential(_connectionId, value) {
+      stored = structuredClone(value);
+    },
+    readMetadata() {
+      return {
+        connectionId: initial.connectionId,
+        origin: initial.origin,
+      };
+    },
+    saveMetadata() {},
+    async performSignedFetch(
+      _credential,
+      method,
+      path,
+      payload,
+      authorizationToken,
+      requestId,
+    ) {
+      requestCount += 1;
+      assert.equal(method, "POST");
+      assert.equal(path, "/api/agent/refresh");
+      assert.equal(authorizationToken, "refresh-before");
+      assert.equal(payload.refreshRequestId, pendingRequestId);
+      assert.equal(requestId, pendingRequestId);
+      return {
+        session: {
+          accessToken: "access-after",
+          refreshToken: "refresh-after",
+          refreshTokenExpiresAt: Date.now() + 7_200_000,
+          tokenExpiresAt: Date.now() + 300_000,
+          recovered: true,
+        },
+      };
+    },
+    withRefreshLock: createTestMutex(),
+  });
+
+  assert.equal(requestCount, 1);
+  assert.equal(session.accessToken, "access-after");
+  assert.equal(stored.pendingRefreshRequestId, undefined);
+  assert.equal(stored.refreshToken, "refresh-after");
+});
+
+test("refresh lock times out with a stable repairable diagnostic", {
+  skip: platform() !== "darwin",
+}, async () => {
+  const lockDirectory = mkdtempSync(join(tmpdir(), "surfaces-refresh-lock-"));
+  let release;
+  const held = withRefreshLock(
+    "conn_lock-timeout",
+    () => new Promise((resolve) => {
+      release = resolve;
+    }),
+    { directory: lockDirectory, waitMs: 2_000 },
+  );
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    await assert.rejects(
+      withRefreshLock(
+        "conn_lock-timeout",
+        async () => undefined,
+        { directory: lockDirectory, waitMs: 1_000 },
+      ),
+      (error) => {
+        const diagnostic = diagnosticFromError(error);
+        assert.equal(diagnostic.code, "refresh_lock_timeout");
+        assert.equal(diagnostic.stage, "credential_refresh");
+        assert.match(diagnostic.repair, /retry/u);
+        return true;
+      },
+    );
+  } finally {
+    release();
+    await held;
+    rmSync(lockDirectory, { recursive: true, force: true });
+  }
+});
+
+test("two operating-system processes perform exactly one credential rotation", {
+  skip: platform() !== "darwin",
+}, async () => {
+  const directory = mkdtempSync(join(tmpdir(), "surfaces-refresh-process-"));
+  const credentialPath = join(directory, "credential.json");
+  const metadataPath = join(directory, "metadata.json");
+  const readyPath = join(directory, "ready.log");
+  const gatePath = join(directory, "gate");
+  const requestPath = join(directory, "requests.log");
+  const lockDirectory = join(directory, "locks");
+  const bridgeUrl = pathToFileURL(
+    fileURLToPath(new URL("../surfaces-bridge.mjs", import.meta.url)),
+  ).href;
+  const initial = {
+    accessToken: "access-before",
+    connectionId: "conn_cross-process",
+    origin: "https://surfaces.spinworks.ai",
+    privateKeyPem: "private-key-sentinel",
+    refreshToken: "refresh-before",
+    refreshTokenExpiresAt: Date.now() + 3_600_000,
+    tokenExpiresAt: Date.now() - 1,
+    metadata: {
+      connectionId: "conn_cross-process",
+      origin: "https://surfaces.spinworks.ai",
+    },
+  };
+  writeFileSync(credentialPath, `${JSON.stringify(initial)}\n`, { mode: 0o600 });
+  writeFileSync(metadataPath, `${JSON.stringify(initial.metadata)}\n`, {
+    mode: 0o600,
+  });
+  const childSource = String.raw`
+const { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } = await import("node:fs");
+const { setTimeout: pause } = await import("node:timers/promises");
+const { refreshCredential } = await import(process.env.BRIDGE_TEST_URL);
+const readJson = (path) => JSON.parse(readFileSync(path, "utf8"));
+const writeJson = (path, value) => {
+  const temporary = path + "." + process.env.BRIDGE_TEST_LABEL + ".tmp";
+  writeFileSync(temporary, JSON.stringify(value) + "\n", { mode: 0o600 });
+  renameSync(temporary, path);
+};
+const startingCredential = readJson(process.env.BRIDGE_TEST_CREDENTIAL);
+appendFileSync(process.env.BRIDGE_TEST_READY, process.env.BRIDGE_TEST_LABEL + "\n");
+while (!existsSync(process.env.BRIDGE_TEST_GATE)) await pause(10);
+const session = await refreshCredential(startingCredential, {
+  loadCredential: () => readJson(process.env.BRIDGE_TEST_CREDENTIAL),
+  saveCredential: (_connectionId, value) => writeJson(process.env.BRIDGE_TEST_CREDENTIAL, value),
+  readMetadata: () => readJson(process.env.BRIDGE_TEST_METADATA),
+  saveMetadata: (value) => writeJson(process.env.BRIDGE_TEST_METADATA, value),
+  performSignedFetch: async (_credential, _method, _path, payload, authorizationToken, requestId) => {
+    if (authorizationToken !== "refresh-before" || payload.refreshRequestId !== requestId) {
+      throw new Error("refresh request did not preserve the rotating credential or request id");
+    }
+    appendFileSync(process.env.BRIDGE_TEST_REQUESTS, JSON.stringify({ requestId }) + "\n");
+    await pause(75);
+    return { session: {
+      accessToken: "access-after",
+      refreshToken: "refresh-after",
+      refreshTokenExpiresAt: Date.now() + 7_200_000,
+      tokenExpiresAt: Date.now() + 300_000,
+      recovered: false,
+    } };
+  },
+  lockOptions: { directory: process.env.BRIDGE_TEST_LOCK_DIRECTORY, waitMs: 5000 },
+});
+writeJson(process.env.BRIDGE_TEST_RESULT, { credential: startingCredential, session });
+`;
+
+  try {
+    const children = ["first", "second"].map((label) =>
+      spawnTestChild(childSource, {
+        BRIDGE_TEST_CREDENTIAL: credentialPath,
+        BRIDGE_TEST_GATE: gatePath,
+        BRIDGE_TEST_LABEL: label,
+        BRIDGE_TEST_LOCK_DIRECTORY: lockDirectory,
+        BRIDGE_TEST_METADATA: metadataPath,
+        BRIDGE_TEST_READY: readyPath,
+        BRIDGE_TEST_REQUESTS: requestPath,
+        BRIDGE_TEST_RESULT: join(directory, `result-${label}.json`),
+        BRIDGE_TEST_URL: bridgeUrl,
+      }),
+    );
+    await waitForCondition(
+      () =>
+        existsSync(readyPath) &&
+        readFileSync(readyPath, "utf8").trim().split("\n").length === 2,
+    );
+    writeFileSync(gatePath, "go\n", { mode: 0o600 });
+    await Promise.all(children.map(({ completion }) => completion));
+
+    const requestLines = readFileSync(requestPath, "utf8").trim().split("\n");
+    assert.equal(requestLines.length, 1);
+    const results = ["first", "second"].map((label) =>
+      JSON.parse(readFileSync(join(directory, `result-${label}.json`), "utf8")),
+    );
+    for (const result of results) {
+      assert.equal(result.credential.accessToken, "access-after");
+      assert.equal(result.credential.refreshToken, "refresh-after");
+      assert.equal(result.session.accessToken, "access-after");
+      assert.equal(result.session.refreshToken, "refresh-after");
+    }
+    assert.equal(
+      results.filter(({ session }) => session.deduplicatedLocalRefresh).length,
+      1,
+    );
+    const stored = JSON.parse(readFileSync(credentialPath, "utf8"));
+    assert.equal(stored.pendingRefreshRequestId, undefined);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("a killed refresh owner releases the operating-system lock", {
+  skip: platform() !== "darwin",
+}, async () => {
+  const directory = mkdtempSync(join(tmpdir(), "surfaces-refresh-kill-"));
+  const readyPath = join(directory, "holder-ready");
+  const acquiredPath = join(directory, "contender-acquired");
+  const bridgeUrl = pathToFileURL(
+    fileURLToPath(new URL("../surfaces-bridge.mjs", import.meta.url)),
+  ).href;
+  const holderSource = String.raw`
+const { writeFileSync } = await import("node:fs");
+const { withRefreshLock } = await import(process.env.BRIDGE_TEST_URL);
+await withRefreshLock("conn_killed-owner", async () => {
+  writeFileSync(process.env.BRIDGE_TEST_READY, "ready\n", { mode: 0o600 });
+  await new Promise(() => setInterval(() => {}, 1000));
+}, { directory: process.env.BRIDGE_TEST_LOCK_DIRECTORY, waitMs: 5000 });
+`;
+  const contenderSource = String.raw`
+const { writeFileSync } = await import("node:fs");
+const { withRefreshLock } = await import(process.env.BRIDGE_TEST_URL);
+await withRefreshLock("conn_killed-owner", async () => {
+  writeFileSync(process.env.BRIDGE_TEST_ACQUIRED, "acquired\n", { mode: 0o600 });
+}, { directory: process.env.BRIDGE_TEST_LOCK_DIRECTORY, waitMs: 5000 });
+`;
+  let holder;
+  try {
+    holder = spawn(process.execPath, ["--input-type=module", "-e", holderSource], {
+      env: {
+        ...process.env,
+        BRIDGE_TEST_LOCK_DIRECTORY: directory,
+        BRIDGE_TEST_READY: readyPath,
+        BRIDGE_TEST_URL: bridgeUrl,
+      },
+      stdio: "ignore",
+    });
+    await waitForCondition(() => existsSync(readyPath));
+    const contender = spawnTestChild(contenderSource, {
+      BRIDGE_TEST_ACQUIRED: acquiredPath,
+      BRIDGE_TEST_LOCK_DIRECTORY: directory,
+      BRIDGE_TEST_URL: bridgeUrl,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    holder.kill("SIGKILL");
+    await contender.completion;
+    assert.equal(readFileSync(acquiredPath, "utf8"), "acquired\n");
+  } finally {
+    if (holder && holder.exitCode === null) holder.kill("SIGKILL");
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("network requests fail with bounded timeout and response-size diagnostics", async () => {
+  await assert.rejects(
+    jsonFetch(
+      "https://surfaces.spinworks.ai/api/test",
+      { method: "GET" },
+      {
+        timeoutMs: 10,
+        fetch(_url, options) {
+          return new Promise((_resolve, reject) => {
+            options.signal.addEventListener(
+              "abort",
+              () => reject(options.signal.reason),
+              { once: true },
+            );
+          });
+        },
+      },
+    ),
+    (error) => {
+      const diagnostic = diagnosticFromError(error);
+      assert.equal(diagnostic.code, "network_timeout");
+      assert.equal(diagnostic.stage, "network");
+      return true;
+    },
+  );
+
+  await assert.rejects(
+    jsonFetch(
+      "https://surfaces.spinworks.ai/api/test",
+      { method: "GET" },
+      {
+        maxResponseBytes: 32,
+        fetch: async () =>
+          new Response(JSON.stringify({ value: "x".repeat(128) }), {
+            headers: { "content-type": "application/json" },
+          }),
+      },
+    ),
+    (error) => {
+      const diagnostic = diagnosticFromError(error);
+      assert.equal(diagnostic.code, "response_too_large");
+      assert.equal(diagnostic.stage, "network");
+      return true;
+    },
+  );
+});
+
+test("an oversized declared response cancels a non-terminating HTTP body", async () => {
+  let responseClosed = false;
+  const server = createServer((_request, response) => {
+    response.writeHead(200, {
+      "content-length": "2000000",
+      "content-type": "application/json",
+    });
+    response.write("{");
+    const dribble = setInterval(() => response.write(" "), 25);
+    response.once("close", () => {
+      clearInterval(dribble);
+      responseClosed = true;
+    });
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const address = server.address();
+
+  try {
+    const startedAt = Date.now();
+    await assert.rejects(
+      jsonFetch(
+        `http://127.0.0.1:${address.port}/oversized`,
+        { method: "GET" },
+        { maxResponseBytes: 32, timeoutMs: 200 },
+      ),
+      (error) => {
+        const diagnostic = diagnosticFromError(error);
+        assert.equal(diagnostic.code, "response_too_large");
+        assert.equal(diagnostic.stage, "network");
+        return true;
+      },
+    );
+    assert.ok(Date.now() - startedAt < 200);
+    await waitForCondition(() => responseClosed, 1_000);
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
 test("connection failures expose a stable repairable stage", () => {
   assert.deepEqual(
     diagnosticFromError(
@@ -568,10 +1048,44 @@ test("connection failures expose a stable repairable stage", () => {
   );
 });
 
+test("connection failure reporting refuses redirects while carrying a pairing code", async () => {
+  let observed;
+  await reportConnectionFailure(
+    {
+      origin: "https://surfaces.spinworks.ai",
+      code: "SURF-TEST-TEST",
+    },
+    {
+      ok: false,
+      code: "provider_capability_unavailable",
+      stage: "capability_detection",
+      message: "The CLI was not found.",
+      repair: "Install the selected provider CLI and retry.",
+    },
+    async (url, options) => {
+      observed = { options, url };
+      return { ok: true };
+    },
+  );
+
+  assert.equal(
+    observed.url,
+    "https://surfaces.spinworks.ai/api/agent/connect/attempt",
+  );
+  assert.equal(observed.options.method, "POST");
+  assert.equal(observed.options.redirect, "error");
+  assert.ok(observed.options.signal instanceof AbortSignal);
+  assert.deepEqual(JSON.parse(observed.options.body), {
+    code: "SURF-TEST-TEST",
+    failureStage: "capability_detection",
+    failureCode: "provider_capability_unavailable",
+  });
+});
+
 test("partial success diagnostics return the stored connection recovery command", () => {
   const connectionId = "conn_partial-success";
   const recoveryCommand =
-    "npm exec --yes --package=@spinworks-ai/surfaces-bridge@0.2.2 -- surfaces-bridge context --connection conn_partial-success";
+    "npm exec --yes --package=@spinworks-ai/surfaces-bridge@0.2.3 -- surfaces-bridge context --connection conn_partial-success";
   assert.deepEqual(
     diagnosticFromError(
       new BridgeDiagnosticError({
@@ -696,6 +1210,71 @@ test("metadata write failure is distinct and rebuilds from the complete credenti
   assert.equal(recovery.recovered, true);
   assert.equal(rebuilt.connectionId, connectionId);
   assert.equal(rebuilt.tokenExpiresAt, 10);
+});
+
+test("refresh metadata failure preserves the rotated Keychain session for recovery", async () => {
+  const connectionId = "conn_refresh-metadata-recovery";
+  const initial = {
+    accessToken: "access-before",
+    connectionId,
+    origin: "https://surfaces.spinworks.ai",
+    privateKeyPem: "private-key-sentinel",
+    refreshToken: "refresh-before",
+    refreshTokenExpiresAt: Date.now() + 3_600_000,
+    tokenExpiresAt: Date.now() - 1,
+  };
+  let stored = structuredClone(initial);
+  await assert.rejects(
+    refreshCredential(structuredClone(initial), {
+      loadCredential() {
+        return structuredClone(stored);
+      },
+      saveCredential(_connectionId, value) {
+        stored = structuredClone(value);
+      },
+      readMetadata() {
+        return { connectionId, origin: initial.origin };
+      },
+      saveMetadata() {
+        throw new Error("metadata-private-sentinel");
+      },
+      async performSignedFetch() {
+        return {
+          session: {
+            accessToken: "access-after",
+            refreshToken: "refresh-after",
+            refreshTokenExpiresAt: Date.now() + 7_200_000,
+            tokenExpiresAt: Date.now() + 300_000,
+            recovered: false,
+          },
+        };
+      },
+      withRefreshLock: createTestMutex(),
+    }),
+    (error) => {
+      const diagnostic = diagnosticFromError(error);
+      assert.equal(diagnostic.code, "credential_store_failed");
+      assert.equal(diagnostic.stage, "credential_store");
+      assert.equal(diagnostic.connectionId, connectionId);
+      assert.match(diagnostic.message, /safe in Keychain/u);
+      assert.match(
+        diagnostic.recoveryCommand,
+        /recover-or-revoke --connection conn_refresh-metadata-recovery$/u,
+      );
+      assert.doesNotMatch(
+        JSON.stringify(diagnostic),
+        /metadata-private-sentinel|private-key-sentinel/u,
+      );
+      return true;
+    },
+  );
+
+  assert.equal(stored.accessToken, "access-after");
+  assert.equal(stored.refreshToken, "refresh-after");
+  assert.equal(stored.pendingRefreshRequestId, undefined);
+  assert.equal(stored.metadata.connectionId, connectionId);
+  assert.equal(stored.metadata.origin, initial.origin);
+  assert.ok(stored.metadata.refreshedAt);
 });
 
 test("uncertain credential recovery fails safe to human revocation", () => {
