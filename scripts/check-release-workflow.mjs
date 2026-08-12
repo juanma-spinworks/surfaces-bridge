@@ -331,6 +331,7 @@ for (const phrase of [
   "0.2.1",
   "0.2.2",
   "0.2.3",
+  "0.2.4",
   "failed, unpublished",
   "c741eac50f41799664825dc14344ecd6ed46edf8",
   "31381175287",

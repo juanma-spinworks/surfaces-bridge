@@ -42,6 +42,8 @@ const credential = {
   refreshToken: "refresh-token-sentinel",
   origin: "https://surfaces.spinworks.ai",
 };
+const pairingCode =
+  "srf_pair_v1.AAAAAAAAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
 
 function createTestMutex() {
   let tail = Promise.resolve();
@@ -235,8 +237,8 @@ test("direct CLI failures initialize the diagnostic class before execution", () 
   assert.match(result.stderr, /"ok":false/u);
 });
 
-test("pairing codes use stdin or a hidden prompt, never argv", async () => {
-  const code = "SURF-TEST-TEST";
+test("organization-bound pairing credentials use stdin or a hidden prompt, never argv", async () => {
+  const code = pairingCode;
   assert.equal(
     await readPairingCode(
       { "code-stdin": true },
@@ -267,6 +269,20 @@ test("pairing codes use stdin or a hidden prompt, never argv", async () => {
   await assert.rejects(
     readPairingCode({ code }),
     /not accepted in command arguments/u,
+  );
+  await assert.rejects(
+    readPairingCode(
+      { "code-stdin": true },
+      { input: Readable.from(["SURF-TEST-TEST\n"]) },
+    ),
+    /format is invalid/u,
+  );
+  await assert.rejects(
+    readPairingCode(
+      { "code-stdin": true },
+      { input: Readable.from([`${pairingCode}extra\n`]) },
+    ),
+    /format is invalid/u,
   );
 
   const result = spawnSync(
@@ -330,7 +346,7 @@ test("pairing code stdin is bounded to one exact line", async () => {
     { "code-stdin": true },
     { input: liveInput },
   );
-  liveInput.write("SURF-TEST-TEST\n");
+  liveInput.write(`${pairingCode}\n`);
   assert.equal(
     await Promise.race([
       liveRead,
@@ -338,21 +354,21 @@ test("pairing code stdin is bounded to one exact line", async () => {
         setTimeout(() => reject(new Error("stdin read waited for EOF")), 250),
       ),
     ]),
-    "SURF-TEST-TEST",
+    pairingCode,
   );
   liveInput.destroy();
 
   await assert.rejects(
     readPairingCode(
       { "code-stdin": true },
-      { input: Readable.from(["SURF-TEST-TEST\nSECOND\n"]) },
+      { input: Readable.from([`${pairingCode}\nSECOND\n`]) },
     ),
     /exactly one line/u,
   );
   await assert.rejects(
     readPairingCode(
       { "code-stdin": true },
-      { input: Readable.from(["x".repeat(65)]) },
+      { input: Readable.from(["x".repeat(97)]) },
     ),
     /input is invalid/u,
   );
@@ -1053,7 +1069,7 @@ test("connection failure reporting refuses redirects while carrying a pairing co
   await reportConnectionFailure(
     {
       origin: "https://surfaces.spinworks.ai",
-      code: "SURF-TEST-TEST",
+      code: pairingCode,
     },
     {
       ok: false,
@@ -1076,7 +1092,7 @@ test("connection failure reporting refuses redirects while carrying a pairing co
   assert.equal(observed.options.redirect, "error");
   assert.ok(observed.options.signal instanceof AbortSignal);
   assert.deepEqual(JSON.parse(observed.options.body), {
-    code: "SURF-TEST-TEST",
+    code: pairingCode,
     failureStage: "capability_detection",
     failureCode: "provider_capability_unavailable",
   });
@@ -1085,7 +1101,7 @@ test("connection failure reporting refuses redirects while carrying a pairing co
 test("partial success diagnostics return the stored connection recovery command", () => {
   const connectionId = "conn_partial-success";
   const recoveryCommand =
-    "npm exec --yes --package=@spinworks-ai/surfaces-bridge@0.2.3 -- surfaces-bridge context --connection conn_partial-success";
+    "npm exec --yes --package=@spinworks-ai/surfaces-bridge@0.2.4 -- surfaces-bridge context --connection conn_partial-success";
   assert.deepEqual(
     diagnosticFromError(
       new BridgeDiagnosticError({
