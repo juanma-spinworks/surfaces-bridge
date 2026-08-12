@@ -206,8 +206,8 @@ assert.doesNotMatch(
 );
 assert.match(
   source,
-  /typeof connectionId !== "string" \|\|\s*!CONNECTION_ID_PATTERN\.test\(connectionId\)/u,
-  "connection identifiers must reject non-string server values",
+  /typeof connectionId !== "string" \|\|[\s\S]*!LEGACY_CONNECTION_ID_PATTERN\.test\(connectionId\)[\s\S]*!CONNECTION_CREDENTIAL_PATTERN\.test\(connectionId\)/u,
+  "connection identifiers must accept exact versioned credentials while rejecting unsafe server values",
 );
 assert.match(
   source,

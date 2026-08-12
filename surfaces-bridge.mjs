@@ -28,13 +28,15 @@ import { resolveSurfaceOrigin } from "./origin-policy.mjs";
 const PROTOCOL_VERSION = "surfaces.coms.v1";
 const BRIDGE_KIND = "surfaces-bridge";
 const BRIDGE_PACKAGE_NAME = "@spinworks-ai/surfaces-bridge";
-const BRIDGE_VERSION = "0.2.4";
+const BRIDGE_VERSION = "0.2.5";
 const KEYCHAIN_SERVICE = "ai.spinworks.surfaces.bridge";
 const KEYCHAIN_CHUNK_LENGTH = 96;
 const KEYCHAIN_MANIFEST_PATTERN =
   /^surfaces-keychain-v2:([0-9a-f]{32}):(\d{1,2}):([A-Za-z0-9_-]{43})$/u;
 const MAX_KEYCHAIN_CHUNKS = 64;
-const CONNECTION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u;
+const LEGACY_CONNECTION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u;
+const CONNECTION_CREDENTIAL_PATTERN =
+  /^srf_conn_v1\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{22}$/u;
 const PAIRING_CODE_PATTERN =
   /^srf_pair_v1\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{32}$/u;
 const MAX_PAIRING_CODE_INPUT_BYTES = 96;
@@ -1835,7 +1837,8 @@ export function assertKeychainWritable(
 function assertConnectionId(connectionId) {
   if (
     typeof connectionId !== "string" ||
-    !CONNECTION_ID_PATTERN.test(connectionId)
+    (!LEGACY_CONNECTION_ID_PATTERN.test(connectionId) &&
+      !CONNECTION_CREDENTIAL_PATTERN.test(connectionId))
   ) {
     throw new Error("The Surface returned an invalid connection identifier.");
   }
