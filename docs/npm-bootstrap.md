@@ -94,9 +94,11 @@ trusted-stage and verify-published sequence from protected commit
 and
 [31408112446](https://github.com/juanma-spinworks/surfaces-bridge/actions/runs/31408112446)
 staged, human-approved, and independently verified the live npm artifact.
-Version `0.2.3` is the next ordinary trusted-publisher candidate; it adds
-cross-process refresh serialization and bounded network reads. Merge the
-reviewed `0.2.3` source, create `v0.2.3` at that exact protected-main commit,
+Version `0.2.3` completed the ordinary trusted-publisher path with
+cross-process refresh serialization and bounded network reads. Version `0.2.4`
+is the next ordinary trusted-publisher candidate; it aligns the bridge's input
+validation with the server-issued organization-bound pairing credential. Merge
+the reviewed `0.2.4` source, create `v0.2.4` at that exact protected-main commit,
 and use the same trusted-stage and verify-published sequence below.
 The verification read allows
 at most seven registry reads over a total 105-second inter-read delay window,
@@ -109,7 +111,7 @@ timeout, malformed metadata, fingerprint, signature, provenance, source, and
 tag failures do not retry. The verified receipt records the observed read count,
 inter-read wait, actual elapsed time, and every reviewed timeout. The release
 preflight permanently rejects bootstrap mode for
-every version other than `0.2.0`, so `0.2.3` cannot use the historical npm-token
+every version other than `0.2.0`, so `0.2.4` cannot use the historical npm-token
 path even if that workflow option is selected.
 
 1. Configure its npm trusted publisher with:

@@ -13,7 +13,7 @@ variables.
 
 ## Status
 
-The source repository is public and licensed under Apache-2.0. Version `0.2.3`
+The source repository is public and licensed under Apache-2.0. Version `0.2.4`
 is the refresh-safe instant-connection candidate. Immutable `v0.2.1` remains evidence of a
 failed, unpublished candidate; it must not be moved, republished, or used as a
 supported bridge version. Releases use token-free trusted staging,
@@ -28,7 +28,7 @@ use only the immutable package source shown by Surfaces.
 
 ## Requirements
 
-- macOS, because version `0.2.3` stores credentials in Apple Keychain
+- macOS, because version `0.2.4` stores credentials in Apple Keychain
 - the standard macOS `/usr/bin/security`, `/usr/bin/expect`, and
   `/usr/bin/shlock` tools
 - Node.js 22.14.0 or newer
@@ -37,12 +37,12 @@ use only the immutable package source shown by Surfaces.
 
 ## Connect
 
-Once `@spinworks-ai/surfaces-bridge@0.2.3` is published and allowlisted by the
+Once `@spinworks-ai/surfaces-bridge@0.2.4` is published and allowlisted by the
 Surfaces server, use the exact version shown by Surfaces:
 
 ```bash
 npm exec --yes \
-  --package=@spinworks-ai/surfaces-bridge@0.2.3 \
+  --package=@spinworks-ai/surfaces-bridge@0.2.4 \
   -- surfaces-bridge connect \
   --origin https://surfaces.spinworks.ai \
   --provider codex
@@ -103,7 +103,7 @@ For follow-up operations, reuse the same exact package prefix. A bare
 
 ```bash
 npm exec --yes \
-  --package=@spinworks-ai/surfaces-bridge@0.2.3 \
+  --package=@spinworks-ai/surfaces-bridge@0.2.4 \
   -- surfaces-bridge status \
   --connection CONNECTION_ID_FROM_CONNECT
 ```

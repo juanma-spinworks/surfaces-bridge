@@ -28,15 +28,16 @@ import { resolveSurfaceOrigin } from "./origin-policy.mjs";
 const PROTOCOL_VERSION = "surfaces.coms.v1";
 const BRIDGE_KIND = "surfaces-bridge";
 const BRIDGE_PACKAGE_NAME = "@spinworks-ai/surfaces-bridge";
-const BRIDGE_VERSION = "0.2.3";
+const BRIDGE_VERSION = "0.2.4";
 const KEYCHAIN_SERVICE = "ai.spinworks.surfaces.bridge";
 const KEYCHAIN_CHUNK_LENGTH = 96;
 const KEYCHAIN_MANIFEST_PATTERN =
   /^surfaces-keychain-v2:([0-9a-f]{32}):(\d{1,2}):([A-Za-z0-9_-]{43})$/u;
 const MAX_KEYCHAIN_CHUNKS = 64;
 const CONNECTION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u;
-const PAIRING_CODE_PATTERN = /^SURF-[A-Z0-9]{4}-[A-Z0-9]{4}$/u;
-const MAX_PAIRING_CODE_INPUT_BYTES = 64;
+const PAIRING_CODE_PATTERN =
+  /^srf_pair_v1\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{32}$/u;
+const MAX_PAIRING_CODE_INPUT_BYTES = 96;
 const MAX_JSON_RESPONSE_BYTES = 1_048_576;
 const NETWORK_TIMEOUT_MS = 20_000;
 const REFRESH_LOCK_WAIT_MS = 45_000;

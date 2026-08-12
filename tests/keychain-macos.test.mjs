@@ -24,6 +24,8 @@ if (platform() !== "darwin") {
 const account = "conn_test-1";
 const service = "ai.spinworks.surfaces.bridge";
 const secret = "prompt-channel-sentinel";
+const pairingCode =
+  "srf_pair_v1.AAAAAAAAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
 const realKeychainTestEnabled =
   process.env.SURFACES_REAL_KEYCHAIN_TEST === "1" &&
   process.env.GITHUB_ACTIONS === "true" &&
@@ -54,7 +56,6 @@ function run(command, argumentsList, options = {}) {
 }
 
 test("actual hidden pairing prompt keeps the code out of PTY output and child process state", () => {
-  const pairingCode = "SURF-HIDE-TEST";
   const bridgePath = fileURLToPath(
     new URL("../surfaces-bridge.mjs", import.meta.url),
   );
@@ -66,8 +67,8 @@ spawn -noecho $env(BRIDGE_TEST_NODE) --input-type=module -e $node_script
 expect {
   "Surfaces pairing code: " {
     set process_view [exec /bin/ps eww -p [exp_pid] -o command=]
-    if {[string first "SURF-HIDE-TEST" $process_view] >= 0} { exit 71 }
-    send -- "SURF-HIDE-TEST\r"
+    if {[string first "${pairingCode}" $process_view] >= 0} { exit 71 }
+    send -- "${pairingCode}\r"
   }
   timeout { exit 72 }
   eof { exit 73 }
