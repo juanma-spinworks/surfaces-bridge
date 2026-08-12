@@ -9,7 +9,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { platform, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 
@@ -59,10 +59,17 @@ try {
     "surfaces-bridge",
   );
   const hostileBinDirectory = join(hostileProject, "node_modules", ".bin");
+  const isolatedPrefix =
+    platform() === "darwin"
+      ? "/var/empty"
+      : join(consumerRoot, "isolated-prefix");
   mkdirSync(packDirectory, { recursive: true });
   mkdirSync(cacheDirectory, { recursive: true });
   mkdirSync(hostilePackage, { recursive: true });
   mkdirSync(hostileBinDirectory, { recursive: true });
+  if (platform() !== "darwin") {
+    mkdirSync(isolatedPrefix, { recursive: true });
+  }
   writeFileSync(
     npmUserConfig,
     "registry=https://registry.invalid/\n" +
@@ -167,7 +174,7 @@ try {
     [
       "exec",
       "--yes",
-      "--prefix=/var/empty",
+      `--prefix=${isolatedPrefix}`,
       "--registry=https://registry.npmjs.org",
       "--@spinworks-ai:registry=https://registry.npmjs.org",
       "--offline",
@@ -220,7 +227,7 @@ try {
     [
       "exec",
       "--yes",
-      "--prefix=/var/empty",
+      `--prefix=${isolatedPrefix}`,
       "--registry=https://registry.npmjs.org",
       "--@spinworks-ai:registry=https://registry.npmjs.org",
       "--offline",
