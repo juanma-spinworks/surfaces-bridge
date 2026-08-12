@@ -44,6 +44,8 @@ const credential = {
 };
 const pairingCode =
   "srf_pair_v1.AAAAAAAAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+const organizationBoundConnectionId =
+  "srf_conn_v1.AAAAAAAAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBBBBBBBB";
 
 function createTestMutex() {
   let tail = Promise.resolve();
@@ -469,6 +471,10 @@ test("invalid connection identifiers are rejected before Keychain invocation", (
     false,
     "",
     "../escape",
+    "srf_conn_v1.AAAAAAAAAAAAAAAAAAAAAA",
+    "srf_conn_v1.AAAAAAAAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBBBBBBB",
+    "srf_conn_v1.AAAAAAAAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBBBBBBBBB",
+    "srf_conn_v1.AAAAAAAAAAAAAAAAAAAAAA.../escape",
   ]) {
     let invoked = false;
     assert.throws(
@@ -480,6 +486,24 @@ test("invalid connection identifiers are rejected before Keychain invocation", (
     );
     assert.equal(invoked, false);
   }
+});
+
+test("organization-bound connection credentials are safe Keychain identifiers", () => {
+  const bounded = {
+    ...credential,
+    connectionId: organizationBoundConnectionId,
+  };
+  const stored = encodeCredentialForKeychain(
+    organizationBoundConnectionId,
+    bounded,
+  );
+
+  assert.equal(stored.entries.at(-1).account, organizationBoundConnectionId);
+  assert.ok(
+    stored.chunkAccounts.every((account) =>
+      account.startsWith(`${organizationBoundConnectionId}.v2.`),
+    ),
+  );
 });
 
 test("Keychain helper failures return credential-free guidance", () => {
@@ -1101,7 +1125,7 @@ test("connection failure reporting refuses redirects while carrying a pairing co
 test("partial success diagnostics return the stored connection recovery command", () => {
   const connectionId = "conn_partial-success";
   const recoveryCommand =
-    "npm exec --yes --package=@spinworks-ai/surfaces-bridge@0.2.4 -- surfaces-bridge context --connection conn_partial-success";
+    "npm exec --yes --package=@spinworks-ai/surfaces-bridge@0.2.5 -- surfaces-bridge context --connection conn_partial-success";
   assert.deepEqual(
     diagnosticFromError(
       new BridgeDiagnosticError({
