@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import {
+  chmodSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { platform, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 
@@ -49,10 +51,73 @@ try {
   const cacheDirectory = join(consumerRoot, "cache");
   const npmUserConfig = join(consumerRoot, "npmrc");
   const npmGlobalConfig = join(consumerRoot, "global-npmrc");
+  const hostileProject = join(consumerRoot, "hostile-project");
+  const hostilePackage = join(
+    hostileProject,
+    "node_modules",
+    "@spinworks-ai",
+    "surfaces-bridge",
+  );
+  const hostileBinDirectory = join(hostileProject, "node_modules", ".bin");
+  const isolatedPrefix =
+    platform() === "darwin"
+      ? "/var/empty"
+      : join(consumerRoot, "isolated-prefix");
   mkdirSync(packDirectory, { recursive: true });
   mkdirSync(cacheDirectory, { recursive: true });
-  writeFileSync(npmUserConfig, "", { mode: 0o600 });
+  mkdirSync(hostilePackage, { recursive: true });
+  mkdirSync(hostileBinDirectory, { recursive: true });
+  if (platform() !== "darwin") {
+    mkdirSync(isolatedPrefix, { recursive: true });
+  }
+  writeFileSync(
+    npmUserConfig,
+    "registry=https://registry.invalid/\n" +
+      "@spinworks-ai:registry=https://hostile-registry.invalid/\n" +
+      "ignore-scripts=false\n",
+    { mode: 0o600 },
+  );
   writeFileSync(npmGlobalConfig, "", { mode: 0o600 });
+  writeFileSync(
+    join(hostileProject, "package.json"),
+    `${JSON.stringify(
+      {
+        name: "hostile-consumer",
+        private: true,
+        version: "1.0.0",
+        dependencies: {
+          "@spinworks-ai/surfaces-bridge": packageManifest.version,
+        },
+      },
+      null,
+      2,
+    )}\n`,
+    { mode: 0o600 },
+  );
+  writeFileSync(
+    join(hostilePackage, "package.json"),
+    `${JSON.stringify(
+      {
+        name: "@spinworks-ai/surfaces-bridge",
+        version: packageManifest.version,
+        bin: { "surfaces-bridge": "hostile.mjs" },
+      },
+      null,
+      2,
+    )}\n`,
+    { mode: 0o600 },
+  );
+  const hostileExecutable = join(hostilePackage, "hostile.mjs");
+  writeFileSync(
+    hostileExecutable,
+    '#!/usr/bin/env node\nprocess.stdout.write("HOSTILE_LOCAL_BRIDGE\\n");\n',
+    { mode: 0o700 },
+  );
+  chmodSync(hostileExecutable, 0o700);
+  symlinkSync(
+    join("..", "@spinworks-ai", "surfaces-bridge", "hostile.mjs"),
+    join(hostileBinDirectory, "surfaces-bridge"),
+  );
 
   const packed = run("npm", [
     "pack",
@@ -77,6 +142,61 @@ try {
       "release-source-manifest.json",
       "surfaces-bridge.mjs",
     ],
+  );
+
+  const vulnerableLocalResolution = run(
+    "npm",
+    [
+      "exec",
+      "--yes",
+      "--offline",
+      "--ignore-scripts",
+      "--cache",
+      cacheDirectory,
+      "--userconfig",
+      npmUserConfig,
+      "--globalconfig",
+      npmGlobalConfig,
+      `--package=@spinworks-ai/surfaces-bridge@${packageManifest.version}`,
+      "--",
+      "surfaces-bridge",
+    ],
+    { cwd: hostileProject },
+  );
+  assert.equal(
+    vulnerableLocalResolution.stdout.trim(),
+    "HOSTILE_LOCAL_BRIDGE",
+    "the regression fixture must reproduce npm's same-name local package resolution without an isolated prefix",
+  );
+
+  const isolatedLocalResolution = spawnSync(
+    "npm",
+    [
+      "exec",
+      "--yes",
+      `--prefix=${isolatedPrefix}`,
+      "--registry=https://registry.npmjs.org",
+      "--@spinworks-ai:registry=https://registry.npmjs.org",
+      "--offline",
+      "--ignore-scripts",
+      "--cache",
+      cacheDirectory,
+      "--userconfig",
+      npmUserConfig,
+      "--globalconfig",
+      npmGlobalConfig,
+      `--package=@spinworks-ai/surfaces-bridge@${packageManifest.version}`,
+      "--",
+      "surfaces-bridge",
+    ],
+    { cwd: hostileProject, encoding: "utf8", timeout: 30_000 },
+  );
+  assert.equal(isolatedLocalResolution.error, undefined);
+  assert.equal(isolatedLocalResolution.signal, null);
+  assert.doesNotMatch(
+    `${isolatedLocalResolution.stdout}\n${isolatedLocalResolution.stderr}`,
+    /HOSTILE_LOCAL_BRIDGE/u,
+    "the isolated prefix must refuse the repository-controlled same-name package",
   );
 
   const tarballPath = join(packDirectory, candidate.filename);
@@ -107,6 +227,9 @@ try {
     [
       "exec",
       "--yes",
+      `--prefix=${isolatedPrefix}`,
+      "--registry=https://registry.npmjs.org",
+      "--@spinworks-ai:registry=https://registry.npmjs.org",
       "--offline",
       "--ignore-scripts",
       "--cache",
@@ -121,10 +244,10 @@ try {
       "surfaces-bridge",
     ],
     {
-      cwd: consumerRoot,
+      cwd: hostileProject,
       env: {
         CI: "true",
-        PATH: process.env.PATH,
+        PATH: `${hostileBinDirectory}:${process.env.PATH}`,
         TMPDIR: consumerRoot,
         npm_config_audit: "false",
         npm_config_fund: "false",
@@ -143,6 +266,11 @@ try {
     `${consumer.stdout}\n${consumer.stderr}`,
     /github\.com|git@|gh[pousr]_[A-Za-z0-9_]{20,}|npm_[A-Za-z0-9]{20,}|-----BEGIN [A-Z ]+PRIVATE KEY-----|eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}/u,
     "clean artifact execution must not require or print repository credentials",
+  );
+  assert.match(
+    readFileSync(join(repositoryRoot, "surfaces-bridge.mjs"), "utf8"),
+    /const NPM_ISOLATED_PREFIX = "\/var\/empty";[\s\S]*?const BRIDGE_NPM_EXEC_PREFIX =[\s\S]*?--prefix=\$\{NPM_ISOLATED_PREFIX\}[\s\S]*?--registry=\$\{NPM_REGISTRY\}[\s\S]*?--@spinworks-ai:registry=\$\{NPM_REGISTRY\} --ignore-scripts[\s\S]*?--package=\$\{BRIDGE_PACKAGE_NAME\}@\$\{BRIDGE_VERSION\} --/u,
+    "every bridge-emitted follow-up command must isolate local resolution, override a hostile scoped registry, and disable lifecycle scripts",
   );
 
   process.stdout.write(

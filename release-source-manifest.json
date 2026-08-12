@@ -2,11 +2,11 @@
   "schemaVersion": "surfaces.bridge.source.v2",
   "package": {
     "name": "@spinworks-ai/surfaces-bridge",
-    "version": "0.2.5"
+    "version": "0.2.6"
   },
   "files": {
     "surfaces-bridge.mjs": {
-      "sha256": "043c2c1098152ead58904a8de918855deee6471920b66af4d523d79ef396e5f8"
+      "sha256": "ea53259b44f22fe5cd104bc51ddb59b3786b67dcac32055328926c96a0e3f04b"
     },
     "origin-policy.mjs": {
       "sha256": "a877f1bfb6a27e3732bebc5b8a6f840324c12d3eec1e986e90a4f3e4b05a219a"

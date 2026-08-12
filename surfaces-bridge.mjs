@@ -28,7 +28,14 @@ import { resolveSurfaceOrigin } from "./origin-policy.mjs";
 const PROTOCOL_VERSION = "surfaces.coms.v1";
 const BRIDGE_KIND = "surfaces-bridge";
 const BRIDGE_PACKAGE_NAME = "@spinworks-ai/surfaces-bridge";
-const BRIDGE_VERSION = "0.2.5";
+const BRIDGE_VERSION = "0.2.6";
+const NPM_REGISTRY = "https://registry.npmjs.org";
+const NPM_ISOLATED_PREFIX = "/var/empty";
+const BRIDGE_NPM_EXEC_PREFIX =
+  `npm exec --yes --prefix=${NPM_ISOLATED_PREFIX} ` +
+  `--registry=${NPM_REGISTRY} ` +
+  `--@spinworks-ai:registry=${NPM_REGISTRY} --ignore-scripts ` +
+  `--package=${BRIDGE_PACKAGE_NAME}@${BRIDGE_VERSION} --`;
 const KEYCHAIN_SERVICE = "ai.spinworks.surfaces.bridge";
 const KEYCHAIN_CHUNK_LENGTH = 96;
 const KEYCHAIN_MANIFEST_PATTERN =
@@ -1770,7 +1777,7 @@ function readDetectedVersion(value, label, pattern = VERSION_PATTERN) {
 }
 
 function recoveryCommandFor(command, connectionId) {
-  return `npm exec --yes --package=${BRIDGE_PACKAGE_NAME}@${BRIDGE_VERSION} -- surfaces-bridge ${command} --connection ${connectionId}`;
+  return `${BRIDGE_NPM_EXEC_PREFIX} surfaces-bridge ${command} --connection ${connectionId}`;
 }
 
 function assertMacKeychain() {

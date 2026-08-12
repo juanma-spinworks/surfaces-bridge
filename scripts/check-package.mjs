@@ -126,6 +126,11 @@ assert.match(
 );
 assert.match(
   source,
+  /const NPM_ISOLATED_PREFIX = "\/var\/empty";[\s\S]*?const BRIDGE_NPM_EXEC_PREFIX =[\s\S]*?--prefix=\$\{NPM_ISOLATED_PREFIX\}[\s\S]*?--registry=\$\{NPM_REGISTRY\}[\s\S]*?--@spinworks-ai:registry=\$\{NPM_REGISTRY\} --ignore-scripts[\s\S]*?--package=\$\{BRIDGE_PACKAGE_NAME\}@\$\{BRIDGE_VERSION\} --[\s\S]*?function recoveryCommandFor\(command, connectionId\) \{\s*return `\$\{BRIDGE_NPM_EXEC_PREFIX\} surfaces-bridge \$\{command\} --connection \$\{connectionId\}`;/u,
+  "every emitted recovery and follow-up command must preserve the isolated canonical npm trust prefix",
+);
+assert.match(
+  source,
   /export async function persistConnectionCredential[\s\S]*could not confirm whether its Keychain credential was committed[\s\S]*safe in Keychain, but its local metadata file was not written[\s\S]*credentialRecoveryFor\(connectionId\)/u,
   "first credential-save uncertainty and later metadata failure must be distinct",
 );

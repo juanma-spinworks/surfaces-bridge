@@ -1125,7 +1125,7 @@ test("connection failure reporting refuses redirects while carrying a pairing co
 test("partial success diagnostics return the stored connection recovery command", () => {
   const connectionId = "conn_partial-success";
   const recoveryCommand =
-    "npm exec --yes --package=@spinworks-ai/surfaces-bridge@0.2.5 -- surfaces-bridge context --connection conn_partial-success";
+    "npm exec --yes --prefix=/var/empty --registry=https://registry.npmjs.org --@spinworks-ai:registry=https://registry.npmjs.org --ignore-scripts --package=@spinworks-ai/surfaces-bridge@0.2.6 -- surfaces-bridge context --connection conn_partial-success";
   assert.deepEqual(
     diagnosticFromError(
       new BridgeDiagnosticError({
@@ -1178,7 +1178,7 @@ test("first credential save failure identifies a safe recovery or revocation com
       assert.equal(diagnostic.connectionId, connectionId);
       assert.match(
         diagnostic.recoveryCommand,
-        /recover-or-revoke --connection conn_credential-uncertain$/u,
+        /^npm exec --yes --prefix=\/var\/empty --registry=https:\/\/registry\.npmjs\.org --@spinworks-ai:registry=https:\/\/registry\.npmjs\.org --ignore-scripts --package=@spinworks-ai\/surfaces-bridge@0\.2\.6 -- surfaces-bridge recover-or-revoke --connection conn_credential-uncertain$/u,
       );
       assert.match(diagnostic.message, /could not confirm whether/u);
       for (const sentinel of sentinels) {
@@ -1218,7 +1218,7 @@ test("metadata write failure is distinct and rebuilds from the complete credenti
       assert.match(diagnostic.message, /safe in Keychain/u);
       assert.match(
         diagnostic.recoveryCommand,
-        /recover-or-revoke --connection conn_metadata-recovery$/u,
+        /^npm exec --yes --prefix=\/var\/empty --registry=https:\/\/registry\.npmjs\.org --@spinworks-ai:registry=https:\/\/registry\.npmjs\.org --ignore-scripts --package=@spinworks-ai\/surfaces-bridge@0\.2\.6 -- surfaces-bridge recover-or-revoke --connection conn_metadata-recovery$/u,
       );
       assert.doesNotMatch(JSON.stringify(diagnostic), /private-key-sentinel/u);
       return true;
@@ -1299,7 +1299,7 @@ test("refresh metadata failure preserves the rotated Keychain session for recove
       assert.match(diagnostic.message, /safe in Keychain/u);
       assert.match(
         diagnostic.recoveryCommand,
-        /recover-or-revoke --connection conn_refresh-metadata-recovery$/u,
+        /^npm exec --yes --prefix=\/var\/empty --registry=https:\/\/registry\.npmjs\.org --@spinworks-ai:registry=https:\/\/registry\.npmjs\.org --ignore-scripts --package=@spinworks-ai\/surfaces-bridge@0\.2\.6 -- surfaces-bridge recover-or-revoke --connection conn_refresh-metadata-recovery$/u,
       );
       assert.doesNotMatch(
         JSON.stringify(diagnostic),
